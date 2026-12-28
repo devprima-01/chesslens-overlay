@@ -10,20 +10,23 @@ import kotlin.math.sqrt
 data class VisualBoardRead(
     val visualPieces: Array<Piece?>,     // length 64, row-major visual coordinates (vr*8 + vc)
     val bgColors: Array<IntArray>,       // length 64, [r, g, b] background medoid per cell
+    val checkGlowSquares: BooleanArray,  // length 64, true if red King-in-check glow detected on cell
     val pieceCount: Int
 )
 
 /**
  * Directly recognizes all 64 squares (Empty + White/Black P, N, B, R, Q, K) from a single
- * chessboard frame using perimeter-medoid background estimation, chroma-key overlay filtering,
- * border-seeded flood-fill silhouette extraction, and 20x20 soft template matching.
- *
- * Also auto-calibrates live templates whenever a 32-piece starting position is observed so custom
- * piece sets (Lichess, Chess.com themes) adapt automatically.
+ * chessboard frame using:
+ * - Board-wide parity background reference + perimeter medoid (immune to capture rings & coord labels)
+ * - King-in-check red radial glow stripping + check-square detection
+ * - Chroma-key overlay filtering
+ * - Border-seeded flood-fill silhouette extraction
+ * - Hybrid 20x20 cell-aligned + 16x16 bbox-normalized template matching + bilateral Knight matching
+ * - Live theme auto-calibration whenever a 32-piece starting position is seen.
  */
 class DirectBoardReader {
 
-    private val activeTemplates: MutableMap<PieceType, FloatArray> = mutableMapOf(
+    private val activeTemplates20: MutableMap<PieceType, FloatArray> = mutableMapOf(
         PieceType.PAWN to decodeTemplate(TMPL_P),
         PieceType.ROOK to decodeTemplate(TMPL_R),
         PieceType.KNIGHT to decodeTemplate(TMPL_N),
@@ -32,32 +35,52 @@ class DirectBoardReader {
         PieceType.KING to decodeTemplate(TMPL_K)
     )
 
+    private val activeTemplates16: MutableMap<PieceType, FloatArray> = mutableMapOf()
+
     private var calibratedFromLiveStart = false
+
+    init {
+        rebuildNormalized16Templates()
+    }
 
     fun resetCalibration() {
         calibratedFromLiveStart = false
-        activeTemplates[PieceType.PAWN] = decodeTemplate(TMPL_P)
-        activeTemplates[PieceType.ROOK] = decodeTemplate(TMPL_R)
-        activeTemplates[PieceType.KNIGHT] = decodeTemplate(TMPL_N)
-        activeTemplates[PieceType.BISHOP] = decodeTemplate(TMPL_B)
-        activeTemplates[PieceType.QUEEN] = decodeTemplate(TMPL_Q)
-        activeTemplates[PieceType.KING] = decodeTemplate(TMPL_K)
+        activeTemplates20[PieceType.PAWN] = decodeTemplate(TMPL_P)
+        activeTemplates20[PieceType.ROOK] = decodeTemplate(TMPL_R)
+        activeTemplates20[PieceType.KNIGHT] = decodeTemplate(TMPL_N)
+        activeTemplates20[PieceType.BISHOP] = decodeTemplate(TMPL_B)
+        activeTemplates20[PieceType.QUEEN] = decodeTemplate(TMPL_Q)
+        activeTemplates20[PieceType.KING] = decodeTemplate(TMPL_K)
+        rebuildNormalized16Templates()
+    }
+
+    private fun rebuildNormalized16Templates() {
+        for ((type, t20) in activeTemplates20) {
+            activeTemplates16[type] = normalizeFloatTemplateTo16(t20)
+        }
     }
 
     fun readVisualBoard(frame: RgbFrame, bounds: BoardBounds): VisualBoardRead {
-        val masks = arrayOfNulls<BooleanArray>(64)
+        // Pass 1: Estimate perimeter medoid background for all 64 cells + global even/odd square colors
+        val rawBgs = Array(64) { idx -> sampleCellMedoidBg(frame, bounds, idx / 8, idx % 8) }
+        val (medEven, medOdd) = computeParityMedians(rawBgs)
+
+        val masks20 = arrayOfNulls<BooleanArray>(64)
+        val masks16 = arrayOfNulls<BooleanArray>(64)
         val colors = arrayOfNulls<PieceColor>(64)
-        val bgs = Array(64) { IntArray(3) }
+        val checkGlows = BooleanArray(64)
 
         var occupiedCount = 0
         for (vr in 0..7) {
             for (vc in 0..7) {
                 val idx = vr * 8 + vc
-                val cellExtract = extractCell(frame, bounds, vr, vc)
-                bgs[idx] = cellExtract.bg
-                if (cellExtract.color != null && cellExtract.mask != null) {
+                val parityBg = if ((vr + vc) % 2 == 0) medEven else medOdd
+                val cellExtract = extractCell(frame, bounds, vr, vc, rawBgs[idx], parityBg)
+                checkGlows[idx] = cellExtract.hasRedCheckGlow
+                if (cellExtract.color != null && cellExtract.mask20 != null && cellExtract.mask16 != null) {
                     colors[idx] = cellExtract.color
-                    masks[idx] = cellExtract.mask
+                    masks20[idx] = cellExtract.mask20
+                    masks16[idx] = cellExtract.mask16
                     occupiedCount++
                 }
             }
@@ -65,33 +88,50 @@ class DirectBoardReader {
 
         // Auto-calibrate templates if this frame is a clean 32-piece starting position
         if (!calibratedFromLiveStart && occupiedCount == 32 && isVisualStartOccupancy(colors)) {
-            calibrateFromStartingMasks(masks)
+            calibrateFromStartingMasks(masks20)
             calibratedFromLiveStart = true
         }
 
-        // Score every occupied square against all 6 piece templates
+        // Score every occupied square against all 6 piece templates (72% cell-20x20 + 28% bbox-16x16)
         val allScores = arrayOfNulls<Map<PieceType, Float>>(64)
         val pieces = arrayOfNulls<Piece>(64)
 
         for (idx in 0 until 64) {
             val color = colors[idx] ?: continue
-            val mask = masks[idx] ?: continue
+            val m20 = masks20[idx] ?: continue
+            val m16 = masks16[idx] ?: continue
             val vr = idx / 8
 
             val scoreMap = HashMap<PieceType, Float>(6)
             var bestType = PieceType.PAWN
             var bestScore = Float.NEGATIVE_INFINITY
 
-            for ((type, tmpl) in activeTemplates) {
-                // Pawns can never stand on visual top/bottom back ranks (Rank 1 or Rank 8)
+            for (type in PieceType.entries) {
                 if (type == PieceType.PAWN && (vr == 0 || vr == 7)) {
                     scoreMap[type] = -1f
                     continue
                 }
-                val sim = cosineSimilarity(mask, tmpl)
-                scoreMap[type] = sim
-                if (sim > bestScore) {
-                    bestScore = sim
+                val t20 = activeTemplates20[type]!!
+                val t16 = activeTemplates16[type]!!
+
+                val sim20 = if (type == PieceType.KNIGHT) {
+                    max(cosineSimilarity(m20, t20), cosineSimilarityFlippedH(m20, GRID_N, t20))
+                } else {
+                    cosineSimilarity(m20, t20)
+                }
+
+                val sim16 = if (type == PieceType.KNIGHT) {
+                    max(cosineSimilarity(m16, t16), cosineSimilarityFlippedH(m16, NORM_M, t16))
+                } else {
+                    cosineSimilarity(m16, t16)
+                }
+
+                // Slight bonus if red check glow is on this cell -> strongly favors KING
+                val checkBonus = if (checkGlows[idx] && type == PieceType.KING) 0.08f else 0f
+                val combined = sim20 * 0.74f + sim16 * 0.26f + checkBonus
+                scoreMap[type] = combined
+                if (combined > bestScore) {
+                    bestScore = combined
                     bestType = type
                 }
             }
@@ -99,15 +139,39 @@ class DirectBoardReader {
             pieces[idx] = Piece(color, bestType)
         }
 
-        // Enforce exact 1 King for White and 1 King for Black
         enforceUniqueKing(pieces, allScores, PieceColor.WHITE)
         enforceUniqueKing(pieces, allScores, PieceColor.BLACK)
 
         return VisualBoardRead(
             visualPieces = pieces,
-            bgColors = bgs,
+            bgColors = rawBgs,
+            checkGlowSquares = checkGlows,
             pieceCount = occupiedCount
         )
+    }
+
+    /**
+     * Quick check used while arrows are displayed: counts how many squares currently contain
+     * a real piece base (ignoring overlay pixels & small legal-move dots).
+     */
+    fun extractOccupancyMask(
+        frame: RgbFrame,
+        bounds: BoardBounds,
+        overlaySquareMask: BooleanArray? = null
+    ): BooleanArray {
+        val rawBgs = Array(64) { idx -> sampleCellMedoidBg(frame, bounds, idx / 8, idx % 8) }
+        val (medEven, medOdd) = computeParityMedians(rawBgs)
+        val occupied = BooleanArray(64)
+        for (vr in 0..7) {
+            for (vc in 0..7) {
+                val idx = vr * 8 + vc
+                if (overlaySquareMask != null && overlaySquareMask[idx]) continue
+                val parityBg = if ((vr + vc) % 2 == 0) medEven else medOdd
+                val cellExtract = extractCell(frame, bounds, vr, vc, rawBgs[idx], parityBg)
+                occupied[idx] = cellExtract.color != null
+            }
+        }
+        return occupied
     }
 
     private fun enforceUniqueKing(
@@ -136,12 +200,11 @@ class DirectBoardReader {
                 }
             }
         } else if (kingCandidates.isEmpty()) {
-            // Promote the strongest King candidate if every real chess board must have a King
             val bestKingIdx = colorIndices.maxByOrNull { idx ->
                 allScores[idx]?.get(PieceType.KING) ?: -1f
             } ?: return
             val kSc = allScores[bestKingIdx]?.get(PieceType.KING) ?: 0f
-            if (kSc >= 0.70f) {
+            if (kSc >= 0.68f) {
                 pieces[bestKingIdx] = Piece(targetColor, PieceType.KING)
             }
         }
@@ -170,14 +233,13 @@ class DirectBoardReader {
         fun blendInto(type: PieceType, squares: List<Int>, symmetrize: Boolean) {
             val valid = squares.mapNotNull { masks[it] }
             if (valid.isEmpty()) return
-            val prior = activeTemplates[type] ?: return
+            val prior = activeTemplates20[type] ?: return
             val blended = FloatArray(GRID_N * GRID_N)
             for (i in blended.indices) {
                 var sum = 0f
                 for (m in valid) if (m[i]) sum += 1f
                 val liveAvg = sum / valid.size
-                // 75% live theme + 25% canonical prior
-                blended[i] = liveAvg * 0.75f + prior[i] * 0.25f
+                blended[i] = liveAvg * 0.78f + prior[i] * 0.22f
             }
             if (symmetrize) {
                 for (y in 0 until GRID_N) {
@@ -190,7 +252,7 @@ class DirectBoardReader {
                     }
                 }
             }
-            activeTemplates[type] = blended
+            activeTemplates20[type] = blended
         }
 
         val pawnSquares = (8..15).toList() + (48..55).toList()
@@ -199,12 +261,11 @@ class DirectBoardReader {
         blendInto(PieceType.KNIGHT, listOf(1, 6, 57, 62), symmetrize = false)
         blendInto(PieceType.BISHOP, listOf(2, 5, 58, 61), symmetrize = true)
 
-        // Distinguish col 3 vs col 4 for Queen vs King using canonical Q/K prior
         val col3Masks = listOfNotNull(masks[3], masks[59])
         val col4Masks = listOfNotNull(masks[4], masks[60])
         if (col3Masks.size == 2 && col4Masks.size == 2) {
-            val qTmpl = activeTemplates[PieceType.QUEEN]!!
-            val kTmpl = activeTemplates[PieceType.KING]!!
+            val qTmpl = activeTemplates20[PieceType.QUEEN]!!
+            val kTmpl = activeTemplates20[PieceType.KING]!!
             val col3AsQ = col3Masks.sumOf { cosineSimilarity(it, qTmpl).toDouble() } +
                 col4Masks.sumOf { cosineSimilarity(it, kTmpl).toDouble() }
             val col4AsQ = col4Masks.sumOf { cosineSimilarity(it, qTmpl).toDouble() } +
@@ -217,46 +278,43 @@ class DirectBoardReader {
                 blendInto(PieceType.KING, listOf(3, 59), symmetrize = true)
             }
         }
+        rebuildNormalized16Templates()
     }
 
-    private data class CellExtract(
-        val color: PieceColor?,
-        val mask: BooleanArray?,
-        val bg: IntArray
-    )
-
-    private fun extractCell(frame: RgbFrame, bounds: BoardBounds, vr: Int, vc: Int): CellExtract {
+    private fun sampleCellMedoidBg(frame: RgbFrame, bounds: BoardBounds, vr: Int, vc: Int): IntArray {
         val cell = bounds.cellSize
         val x0 = bounds.left + vc * cell
         val y0 = bounds.top + vr * cell
         val w = frame.width
         val h = frame.height
 
-        // 1. Sample 7 margin points around perimeter & pick medoid background RGB
+        // Include outer corners (0.05) + inner margin (0.12) + edge midpoints so Chess.com capture rings never corrupt bg
         val sampleCoords = arrayOf(
-            floatArrayOf(0.12f, 0.12f),
             floatArrayOf(0.88f, 0.12f),
             floatArrayOf(0.12f, 0.88f),
-            floatArrayOf(0.88f, 0.88f),
-            floatArrayOf(0.50f, 0.06f),
-            floatArrayOf(0.06f, 0.50f),
-            floatArrayOf(0.94f, 0.50f)
+            floatArrayOf(0.95f, 0.05f),
+            floatArrayOf(0.05f, 0.95f),
+            floatArrayOf(0.50f, 0.05f),
+            floatArrayOf(0.05f, 0.50f),
+            floatArrayOf(0.95f, 0.50f),
+            floatArrayOf(0.12f, 0.12f),
+            floatArrayOf(0.88f, 0.88f)
         )
-        val samples = ArrayList<IntArray>(7)
+        val samples = ArrayList<IntArray>(9)
         for (pt in sampleCoords) {
             val sx = (x0 + cell * pt[0]).toInt().coerceIn(0, w - 1)
             val sy = (y0 + cell * pt[1]).toInt().coerceIn(0, h - 1)
             val r = frame.r(sx, sy)
             val g = frame.g(sx, sy)
             val b = frame.b(sx, sy)
-            if (!isOverlayChromaPixel(r, g, b)) {
+            if (!isOverlayChromaPixel(r, g, b) && !isCheckGlowPixel(r, g, b)) {
                 samples.add(intArrayOf(r, g, b))
             }
         }
         if (samples.isEmpty()) {
             val sx = (x0 + cell * 0.88f).toInt().coerceIn(0, w - 1)
             val sy = (y0 + cell * 0.12f).toInt().coerceIn(0, h - 1)
-            samples.add(intArrayOf(frame.r(sx, sy), frame.g(sx, sy), frame.b(sx, sy)))
+            return intArrayOf(frame.r(sx, sy), frame.g(sx, sy), frame.b(sx, sy))
         }
 
         var bg = samples[0]
@@ -272,12 +330,54 @@ class DirectBoardReader {
                 bg = s
             }
         }
+        return bg
+    }
 
-        // 2. Sample 20x20 grid (6%..94% of cell)
+    private fun computeParityMedians(bgs: Array<IntArray>): Pair<IntArray, IntArray> {
+        val eR = IntArray(32); val eG = IntArray(32); val eB = IntArray(32)
+        val oR = IntArray(32); val oG = IntArray(32); val oB = IntArray(32)
+        var ei = 0; var oi = 0
+        for (vr in 0..7) {
+            for (vc in 0..7) {
+                val c = bgs[vr * 8 + vc]
+                if ((vr + vc) % 2 == 0) {
+                    eR[ei] = c[0]; eG[ei] = c[1]; eB[ei] = c[2]; ei++
+                } else {
+                    oR[oi] = c[0]; oG[oi] = c[1]; oB[oi] = c[2]; oi++
+                }
+            }
+        }
+        eR.sort(); eG.sort(); eB.sort()
+        oR.sort(); oG.sort(); oB.sort()
+        return intArrayOf(eR[16], eG[16], eB[16]) to intArrayOf(oR[16], oG[16], oB[16])
+    }
+
+    private data class CellExtract(
+        val color: PieceColor?,
+        val mask20: BooleanArray?,
+        val mask16: BooleanArray?,
+        val hasRedCheckGlow: Boolean
+    )
+
+    private fun extractCell(
+        frame: RgbFrame,
+        bounds: BoardBounds,
+        vr: Int,
+        vc: Int,
+        cellBg: IntArray,
+        parityBg: IntArray
+    ): CellExtract {
+        val cell = bounds.cellSize
+        val x0 = bounds.left + vc * cell
+        val y0 = bounds.top + vr * cell
+        val w = frame.width
+        val h = frame.height
+
         val total = GRID_N * GRID_N
         val fg = BooleanArray(total)
-        val overlayPx = BooleanArray(total)
+        val specialPx = BooleanArray(total)
         val lumas = FloatArray(total)
+        var redGlowCount = 0
 
         for (gy in 0 until GRID_N) {
             val fy = (y0 + cell * (0.06f + gy * 0.88f / (GRID_N - 1))).toInt().coerceIn(0, h - 1)
@@ -289,30 +389,35 @@ class DirectBoardReader {
                 val idx = gy * GRID_N + gx
                 lumas[idx] = 0.299f * r + 0.587f * g + 0.114f * b
 
-                if (isOverlayChromaPixel(r, g, b)) {
-                    overlayPx[idx] = true
+                if (isCheckGlowPixel(r, g, b)) {
+                    redGlowCount++
+                    specialPx[idx] = true
+                } else if (isOverlayChromaPixel(r, g, b)) {
+                    specialPx[idx] = true
                 } else {
-                    val maxDiff = max(abs(r - bg[0]), max(abs(g - bg[1]), abs(b - bg[2])))
-                    if (maxDiff > 22) {
+                    // Must differ from cell's own background AND (if cell had a capture ring) parity background
+                    val diffCell = max(abs(r - cellBg[0]), max(abs(g - cellBg[1]), abs(b - cellBg[2])))
+                    val diffParity = max(abs(r - parityBg[0]), max(abs(g - parityBg[1]), abs(b - parityBg[2])))
+                    val isYellowHighlighted = maxChannelDiff(cellBg, parityBg) > 26
+                    val effectiveDiff = if (isYellowHighlighted) diffCell else minOf(diffCell, max(diffCell, diffParity))
+                    if (effectiveDiff > 22) {
                         fg[idx] = true
                     }
                 }
             }
         }
 
+        val hasCheckGlow = redGlowCount >= 18
+
         // Mask out top-left rank numbers and bottom-right file letters
         for (gy in 0 until 5) {
-            for (gx in 0 until 4) {
-                fg[gy * GRID_N + gx] = false
-            }
+            for (gx in 0 until 4) fg[gy * GRID_N + gx] = false
         }
         for (gy in (GRID_N - 5) until GRID_N) {
-            for (gx in (GRID_N - 4) until GRID_N) {
-                fg[gy * GRID_N + gx] = false
-            }
+            for (gx in (GRID_N - 4) until GRID_N) fg[gy * GRID_N + gx] = false
         }
 
-        // 3. Border-seeded BFS flood-fill so enclosed White piece interiors become solid True
+        // Border-seeded BFS flood-fill
         val outside = BooleanArray(total)
         val queue = IntArray(total)
         var qHead = 0
@@ -359,8 +464,6 @@ class DirectBoardReader {
         }
 
         val solid = BooleanArray(total) { !outside[it] }
-
-        // Keep main connected component touching the central body zone (drops stray edge/arrow artifacts)
         val cleaned = keepMainCenterComponent(solid)
 
         var area = 0
@@ -369,25 +472,21 @@ class DirectBoardReader {
             for (gx in 0 until GRID_N) {
                 if (cleaned[gy * GRID_N + gx]) {
                     area++
-                    if (gy >= 15 && gx in 3..(GRID_N - 4)) {
-                        baseArea++
-                    }
+                    if (gy >= 15 && gx in 3..(GRID_N - 4)) baseArea++
                 }
             }
         }
 
-        // Reject empty squares and small centered legal-move dots (which have baseArea == 0)
         if (area < 45 || baseArea < 11) {
-            return CellExtract(null, null, bg)
+            return CellExtract(null, null, null, hasCheckGlow)
         }
 
-        // 4. Determine White vs Black from eroded interior pixels
         val interior = FloatArray(area)
         var intCount = 0
         for (gy in 1 until GRID_N - 1) {
             for (gx in 1 until GRID_N - 1) {
                 val idx = gy * GRID_N + gx
-                if (!overlayPx[idx] &&
+                if (!specialPx[idx] &&
                     cleaned[idx] &&
                     cleaned[idx - GRID_N] &&
                     cleaned[idx + GRID_N] &&
@@ -401,18 +500,71 @@ class DirectBoardReader {
         if (intCount < 6) {
             intCount = 0
             for (idx in 0 until total) {
-                if (cleaned[idx] && !overlayPx[idx]) {
+                if (cleaned[idx] && !specialPx[idx]) {
                     interior[intCount++] = lumas[idx]
                 }
             }
         }
-        if (intCount == 0) return CellExtract(null, null, bg)
+        if (intCount == 0) return CellExtract(null, null, null, hasCheckGlow)
 
         interior.sort(0, intCount)
         val p65 = interior[(intCount * 0.65f).toInt().coerceIn(0, intCount - 1)]
         val pieceColor = if (p65 > 155f) PieceColor.WHITE else PieceColor.BLACK
+        val norm16 = normalizeMaskTo16(cleaned)
 
-        return CellExtract(pieceColor, cleaned, bg)
+        return CellExtract(pieceColor, cleaned, norm16, hasCheckGlow)
+    }
+
+    private fun normalizeMaskTo16(mask20: BooleanArray): BooleanArray {
+        var minX = GRID_N; var maxX = -1; var minY = GRID_N; var maxY = -1
+        for (y in 0 until GRID_N) {
+            for (x in 0 until GRID_N) {
+                if (mask20[y * GRID_N + x]) {
+                    if (x < minX) minX = x
+                    if (x > maxX) maxX = x
+                    if (y < minY) minY = y
+                    if (y > maxY) maxY = y
+                }
+            }
+        }
+        val out = BooleanArray(NORM_M * NORM_M)
+        if (maxX < minX || maxY < minY) return out
+        val bw = (maxX - minX).coerceAtLeast(1)
+        val bh = (maxY - minY).coerceAtLeast(1)
+        for (my in 0 until NORM_M) {
+            val sy = minY + (my * bh) / (NORM_M - 1)
+            for (mx in 0 until NORM_M) {
+                val sx = minX + (mx * bw) / (NORM_M - 1)
+                out[my * NORM_M + mx] = mask20[sy * GRID_N + sx]
+            }
+        }
+        return out
+    }
+
+    private fun normalizeFloatTemplateTo16(t20: FloatArray): FloatArray {
+        var minX = GRID_N; var maxX = -1; var minY = GRID_N; var maxY = -1
+        for (y in 0 until GRID_N) {
+            for (x in 0 until GRID_N) {
+                if (t20[y * GRID_N + x] >= 0.35f) {
+                    if (x < minX) minX = x
+                    if (x > maxX) maxX = x
+                    if (y < minY) minY = y
+                    if (y > maxY) maxY = y
+                }
+            }
+        }
+        val out = FloatArray(NORM_M * NORM_M)
+        if (maxX < minX || maxY < minY) return out
+        val bw = (maxX - minX).coerceAtLeast(1)
+        val bh = (maxY - minY).coerceAtLeast(1)
+        for (my in 0 until NORM_M) {
+            val sy = minY + (my * bh) / (NORM_M - 1)
+            for (mx in 0 until NORM_M) {
+                val sx = minX + (mx * bw) / (NORM_M - 1)
+                out[my * NORM_M + mx] = t20[sy * GRID_N + sx]
+            }
+        }
+        return out
     }
 
     private fun keepMainCenterComponent(solid: BooleanArray): BooleanArray {
@@ -483,21 +635,43 @@ class DirectBoardReader {
         return if (denom > 1e-5f) dot / denom else 0f
     }
 
+    private fun cosineSimilarityFlippedH(mask: BooleanArray, side: Int, tmpl: FloatArray): Float {
+        var dot = 0f
+        var normM = 0f
+        var normT = 0f
+        for (y in 0 until side) {
+            val rowOff = y * side
+            for (x in 0 until side) {
+                val t = tmpl[rowOff + x]
+                normT += t * t
+                if (mask[rowOff + (side - 1 - x)]) {
+                    dot += t
+                    normM += 1f
+                }
+            }
+        }
+        val denom = sqrt(normM * normT)
+        return if (denom > 1e-5f) dot / denom else 0f
+    }
+
     companion object {
         private const val GRID_N = 20
+        private const val NORM_M = 16
 
         /**
-         * Identifies high-chroma pixels drawn by ArrowOverlayView (emerald, cyan, violet,
-         * royal-indigo badge/outline, ice-cyan badge text) so they never pollute piece recognition.
+         * Identifies bright crimson King-in-check radial glow pixels on Chess.com & Lichess.
+         */
+        fun isCheckGlowPixel(r: Int, g: Int, b: Int): Boolean {
+            return r > 165 && (r - g) > 62 && (r - b) > 62
+        }
+
+        /**
+         * Identifies high-chroma pixels drawn by ArrowOverlayView.
          */
         fun isOverlayChromaPixel(r: Int, g: Int, b: Int): Boolean {
-            // Neon emerald green arrow (#00E87E)
             if (g - r >= 65 && g > 140) return true
-            // Electric cyan-blue arrow (#00B0FF)
             if (b - r >= 60 && b > 140) return true
-            // Deep royal-indigo badge/outline (#1C1076) or neon violet arrow (#D228FF)
             if (b - g >= 48 && b > 75) return true
-            // Crisp ice-cyan badge text (#AFF8FF)
             if (b - r >= 48 && g - r >= 42 && b > 170) return true
             return false
         }
@@ -513,7 +687,6 @@ class DirectBoardReader {
             }
         }
 
-        // Symmetrized, calibrated 20x20 piece templates (0..9 quantized density)
         private const val TMPL_P =
             "00000000000000000000000000000000000000000000000000000000000000000000000000000000" +
             "00000002899820000000000000088998800000000000001999999100000000000009999990000000" +

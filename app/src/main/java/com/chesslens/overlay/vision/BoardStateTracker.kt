@@ -7,6 +7,7 @@ import com.chesslens.overlay.chess.PieceColor
 import com.chesslens.overlay.chess.PieceType
 import com.chesslens.overlay.chess.Square
 import kotlin.math.abs
+import kotlin.math.max
 
 sealed class TrackerEvent {
     data class GameStarted(val game: ChessGame, val isFlipped: Boolean) : TrackerEvent()
@@ -18,14 +19,12 @@ sealed class TrackerEvent {
 
 /**
  * Drift-free board state tracker powered by [DirectBoardReader]:
- * - Directly recognizes all 64 squares (Empty + White/Black P, N, B, R, Q, K) on every stable frame.
- * - Works from Move 1 AND Mid-Game without ever drifting out of sync.
- * - Reconciles with legal chess moves when 1 ply occurs (preserving castling rights & en-passant),
- *   and self-heals directly to the real screen position if multiple moves occurred or mid-game started.
- * - Deduces whose turn it is from piece transitions + Chess.com/Lichess last-move highlights + check legality.
+ * - Directly recognizes all 64 squares (Empty + White/Black P, N, B, R, Q, K) on every clean frame.
+ * - Rejects corrupted frames (Game-Over / Promotion popups, browser menus) via strict chess legality checks.
+ * - Deduces turn from red King-in-check glow, legal 1-ply transitions, multi-ply board diffs, and yellow highlights.
  */
 class BoardStateTracker(
-    private val directReader: DirectBoardReader = DirectBoardReader()
+    val directReader: DirectBoardReader = DirectBoardReader()
 ) {
     var game: ChessGame? = null
         private set
@@ -36,12 +35,14 @@ class BoardStateTracker(
     private var orientationLocked: Boolean = false
 
     private var committedLogical: Array<Piece?>? = null
+    private var committedVisualOccupancy: BooleanArray? = null
     private var lastObservedVisual: Array<Piece?>? = null
     private var stableCount: Int = 0
 
     fun reset() {
         game = null
         committedLogical = null
+        committedVisualOccupancy = null
         lastObservedVisual = null
         stableCount = 0
         orientationLocked = false
@@ -52,9 +53,9 @@ class BoardStateTracker(
         forcedFlipped = flipped
         if (flipped != null && isFlipped != flipped) {
             isFlipped = flipped
-            // Force immediate re-mapping on next frame if orientation changed
             if (changed) {
                 committedLogical = null
+                committedVisualOccupancy = null
                 game = null
             }
         }
@@ -62,6 +63,28 @@ class BoardStateTracker(
 
     fun setOrientation(flipped: Boolean) {
         setForcedOrientation(flipped)
+    }
+
+    /**
+     * Fast check used while arrows are visible on screen (`SHOWING_ARROWS`):
+     * Returns true ONLY if a real piece actually vacated or occupied an unmasked square
+     * (ignoring Tap-#1 yellow highlights and centered legal-move dots!).
+     */
+    fun hasRealPieceMovedWhileArrowsShown(
+        frame: RgbFrame,
+        bounds: BoardBounds,
+        overlaySquareMask: BooleanArray
+    ): Boolean {
+        val baseOcc = committedVisualOccupancy ?: return true
+        val currOcc = directReader.extractOccupancyMask(frame, bounds, overlaySquareMask)
+        var changedSquares = 0
+        for (i in 0 until 64) {
+            if (overlaySquareMask[i]) continue
+            if (currOcc[i] != baseOcc[i]) {
+                changedSquares++
+            }
+        }
+        return changedSquares >= 1
     }
 
     fun processFrame(
@@ -72,12 +95,15 @@ class BoardStateTracker(
         val read = directReader.readVisualBoard(frame, bounds)
         val visual = read.visualPieces
 
-        // Must have a plausible board (both Kings visible and reasonable piece count)
-        if (!hasBothKings(visual) || read.pieceCount !in 2..32) {
+        val resolvedFlip = resolveOrientation(visual, read.pieceCount)
+        val logical = mapVisualToLogical(visual, resolvedFlip)
+
+        // Strict chess position validation (rejects Game-Over modals, promotion dialogs, & half-loaded screens)
+        if (!isValidLogicalChessPosition(logical)) {
             return if (game == null) TrackerEvent.WaitingForStart else TrackerEvent.NoChange
         }
 
-        // Check frame-to-frame piece stability to debounce drag/slide animations
+        // Frame-to-frame piece stability check to debounce piece slide animations
         val prevObs = lastObservedVisual
         if (prevObs != null && boardsEqual(prevObs, visual)) {
             stableCount++
@@ -85,10 +111,6 @@ class BoardStateTracker(
             lastObservedVisual = visual.copyOf()
             stableCount = 1
         }
-
-        // Resolve board orientation (White at bottom -> false, Black at bottom -> true)
-        val resolvedFlip = resolveOrientation(visual, read.pieceCount)
-        val logical = mapVisualToLogical(visual, resolvedFlip)
 
         // Immediate start on clean 32-piece standard opening position
         if (isStandardStartBoard(logical)) {
@@ -104,19 +126,17 @@ class BoardStateTracker(
                 val startGame = ChessGame.standardStart()
                 game = startGame
                 committedLogical = logical
+                committedVisualOccupancy = BooleanArray(64) { visual[it] != null }
                 return TrackerEvent.GameStarted(startGame, isFlipped)
             }
             return TrackerEvent.NoChange
         }
 
-        // Compare against currently committed logical board
         val prevLogical = committedLogical
         if (prevLogical != null && boardsEqual(prevLogical, logical)) {
             return TrackerEvent.NoChange
         }
 
-        // Board differs from committed state! Wait for 2 identical stable frames (~150ms) before committing
-        // while notifying caller on frame 1 so stale arrows can be cleared immediately for a clean frame 2.
         if (stableCount < 2) {
             return TrackerEvent.BoardChanging
         }
@@ -132,16 +152,74 @@ class BoardStateTracker(
             prevGame = prevGame,
             prevLogical = prevLogical,
             preferredPlayerSide = preferredPlayerSide
-        )
+        ) ?: return TrackerEvent.NoChange
 
         game = nextGame
         committedLogical = logical
+        committedVisualOccupancy = BooleanArray(64) { visual[it] != null }
 
         return if (isFreshStart) {
             TrackerEvent.GameStarted(nextGame, isFlipped)
         } else {
             TrackerEvent.MoveDetected(nextGame, matchedMove, isFlipped)
         }
+    }
+
+    /**
+     * Validates that [logical] satisfies fundamental laws of chess:
+     * - Exactly 1 White King and 1 Black King, not on adjacent squares
+     * - <= 16 White pieces, <= 16 Black pieces
+     * - <= 8 White Pawns, <= 8 Black Pawns, 0 Pawns on Rank 1 or Rank 8
+     * - Both Kings cannot simultaneously be in check.
+     */
+    internal fun isValidLogicalChessPosition(logical: Array<Piece?>): Boolean {
+        var whitePieces = 0
+        var blackPieces = 0
+        var whitePawns = 0
+        var blackPawns = 0
+        var whiteKingSq: Square? = null
+        var blackKingSq: Square? = null
+
+        for (r in 0..7) {
+            for (c in 0..7) {
+                val p = logical[r * 8 + c] ?: continue
+                if (p.color == PieceColor.WHITE) {
+                    whitePieces++
+                    if (p.type == PieceType.PAWN) {
+                        if (r == 0 || r == 7) return false
+                        whitePawns++
+                    } else if (p.type == PieceType.KING) {
+                        if (whiteKingSq != null) return false
+                        whiteKingSq = Square(r, c)
+                    }
+                } else {
+                    blackPieces++
+                    if (p.type == PieceType.PAWN) {
+                        if (r == 0 || r == 7) return false
+                        blackPawns++
+                    } else if (p.type == PieceType.KING) {
+                        if (blackKingSq != null) return false
+                        blackKingSq = Square(r, c)
+                    }
+                }
+            }
+        }
+
+        val wk = whiteKingSq ?: return false
+        val bk = blackKingSq ?: return false
+        if (whitePieces > 16 || blackPieces > 16) return false
+        if (whitePawns > 8 || blackPawns > 8) return false
+
+        // Kings can never stand on adjacent squares
+        if (max(abs(wk.row - bk.row), abs(wk.col - bk.col)) <= 1) return false
+
+        // Both Kings can never be in check at the same time
+        val probe = ChessGame(board = logical.copyOf(), sideToMove = PieceColor.WHITE)
+        if (probe.isKingInCheck(PieceColor.WHITE) && probe.isKingInCheck(PieceColor.BLACK)) {
+            return false
+        }
+
+        return true
     }
 
     private fun buildSyncedGame(
@@ -151,25 +229,26 @@ class BoardStateTracker(
         prevGame: ChessGame?,
         prevLogical: Array<Piece?>?,
         preferredPlayerSide: PieceColor?
-    ): Triple<ChessGame, ChessMove?, Boolean> {
-        // 1. If we had a previous game state, check if a single legal move reaches this exact board
+    ): Triple<ChessGame, ChessMove?, Boolean>? {
+        // 1. Single-ply legal move match from previous game state
         if (prevGame != null) {
             findMatchingLegalMove(prevGame, logical)?.let { (nextG, move) ->
                 return Triple(ensureLegalCheckSide(nextG), move, false)
             }
-            // Also check if previous sideToMove estimate was inverted (e.g. after mid-game attach)
             val flippedTurnPrev = prevGame.copy().also { it.sideToMove = prevGame.sideToMove.opposite() }
             findMatchingLegalMove(flippedTurnPrev, logical)?.let { (nextG, move) ->
                 return Triple(ensureLegalCheckSide(nextG), move, false)
             }
         }
 
-        // 2. Direct full-board reconstruction (handles mid-game start, fast 2-ply premoves, or self-healing!)
-        val highlightTurn = detectTurnFromHighlights(visualRead, flipped)
+        // 2. Direct full-board reconstruction
+        val checkGlowTurn = detectTurnFromCheckGlow(visualRead)
         val diffTurn = if (prevLogical != null) detectTurnFromBoardDiff(prevLogical, logical) else null
+        val highlightTurn = detectTurnFromHighlights(visualRead, flipped)
 
         val defaultSide = preferredPlayerSide ?: if (flipped) PieceColor.BLACK else PieceColor.WHITE
-        val deducedSide = diffTurn
+        val deducedSide = checkGlowTurn
+            ?: diffTurn
             ?: highlightTurn
             ?: prevGame?.sideToMove
             ?: defaultSide
@@ -186,31 +265,48 @@ class BoardStateTracker(
         val bcq = bKingHome && logical[0 * 8 + 0] == Piece(PieceColor.BLACK, PieceType.ROOK) &&
             (prevGame?.blackCastleQueen ?: true)
 
-        val synced = ChessGame(
-            board = logical.copyOf(),
-            sideToMove = deducedSide,
-            whiteCastleKing = wck,
-            whiteCastleQueen = wcq,
-            blackCastleKing = bck,
-            blackCastleQueen = bcq,
-            enPassantTarget = null,
-            halfMoveClock = 0,
-            fullMoveNumber = (prevGame?.fullMoveNumber ?: 1) + 1
+        val synced = ensureLegalCheckSide(
+            ChessGame(
+                board = logical.copyOf(),
+                sideToMove = deducedSide,
+                whiteCastleKing = wck,
+                whiteCastleQueen = wcq,
+                blackCastleKing = bck,
+                blackCastleQueen = bcq,
+                enPassantTarget = null,
+                halfMoveClock = 0,
+                fullMoveNumber = (prevGame?.fullMoveNumber ?: 1) + 1
+            )
         )
 
-        return Triple(ensureLegalCheckSide(synced), null, prevGame == null)
+        // Final sanity: ensure Stockfish will never receive an illegal FEN
+        if (synced.isKingInCheck(synced.sideToMove.opposite())) {
+            return null
+        }
+
+        return Triple(synced, null, prevGame == null)
+    }
+
+    private fun detectTurnFromCheckGlow(read: VisualBoardRead): PieceColor? {
+        for (idx in 0 until 64) {
+            if (read.checkGlowSquares[idx]) {
+                val p = read.visualPieces[idx]
+                if (p?.type == PieceType.KING) {
+                    return p.color
+                }
+            }
+        }
+        return null
     }
 
     private fun findMatchingLegalMove(baseGame: ChessGame, targetLogical: Array<Piece?>): Pair<ChessGame, ChessMove>? {
         val legalMoves = baseGame.generateLegalMoves()
-        // First look for an exact 64/64 piece match (including exact promotion type)
         for (move in legalMoves) {
             val candidate = baseGame.applyMove(move)
             if (matchesLogicalBoard(candidate, targetLogical, exactTypes = true)) {
                 return candidate to move
             }
         }
-        // Fallback: allow 64/64 color+occupancy match in case one piece silhouette had minor ambiguity
         for (move in legalMoves) {
             if (move.promotion != null && move.promotion != PieceType.QUEEN) continue
             val candidate = baseGame.applyMove(move)
@@ -240,10 +336,6 @@ class BoardStateTracker(
         return true
     }
 
-    /**
-     * Prevents illegal FENs where the side NOT to move is currently in check (which would mean
-     * that side actually HAS to move right now to escape check!).
-     */
     private fun ensureLegalCheckSide(g: ChessGame): ChessGame {
         val nonMover = g.sideToMove.opposite()
         if (g.isKingInCheck(nonMover) && !g.isKingInCheck(g.sideToMove)) {
@@ -275,10 +367,6 @@ class BoardStateTracker(
         }
     }
 
-    /**
-     * Detects which side just moved on Chess.com / Lichess by finding highlighted squares
-     * (empty origin square -> occupied destination square matching that piece's move geometry).
-     */
     internal fun detectTurnFromHighlights(read: VisualBoardRead, flipped: Boolean): PieceColor? {
         val evenR = IntArray(32); val evenG = IntArray(32); val evenB = IntArray(32)
         val oddR = IntArray(32); val oddG = IntArray(32); val oddB = IntArray(32)
@@ -324,7 +412,6 @@ class BoardStateTracker(
 
         if (emptyHighlighted.isEmpty() || occupiedHighlighted.isEmpty()) return null
 
-        // Match exact geometric piece vector from emptyHighlighted -> occupiedHighlighted
         val matchingColors = HashSet<PieceColor>()
         for (fromSq in emptyHighlighted) {
             for ((toSq, piece) in occupiedHighlighted) {
@@ -337,7 +424,6 @@ class BoardStateTracker(
             return matchingColors.first().opposite()
         }
 
-        // Fallback if all occupied highlighted squares belong to the same color
         val allOccColors = occupiedHighlighted.map { it.second.color }.toSet()
         if (allOccColors.size == 1) {
             return allOccColors.first().opposite()
@@ -370,32 +456,28 @@ class BoardStateTracker(
         if (orientationLocked && pieceCount < 32) return isFlipped
 
         var whiteRowSum = 0f
-        var whiteCount = 0
+        var whiteWeight = 0f
         var blackRowSum = 0f
-        var blackCount = 0
+        var blackWeight = 0f
 
         for (vr in 0..7) {
             for (vc in 0..7) {
                 val p = visual[vr * 8 + vc] ?: continue
-                // Weight Kings, Rooks, and Pawns more strongly for mid-game orientation inference
                 val weight = when (p.type) {
                     PieceType.KING, PieceType.PAWN -> 2.0f
                     else -> 1.0f
                 }
                 if (p.color == PieceColor.WHITE) {
                     whiteRowSum += vr * weight
-                    whiteCount += weight.toInt()
+                    whiteWeight += weight
                 } else {
                     blackRowSum += vr * weight
-                    blackCount += weight.toInt()
+                    blackWeight += weight
                 }
             }
         }
-        if (whiteCount == 0 || blackCount == 0) return isFlipped
-        val whiteAvg = whiteRowSum / whiteCount
-        val blackAvg = blackRowSum / blackCount
-        // If White pieces sit closer to top (smaller vr) than Black pieces -> Black is at bottom (flipped = true)
-        return whiteAvg < blackAvg
+        if (whiteWeight == 0f || blackWeight == 0f) return isFlipped
+        return (whiteRowSum / whiteWeight) < (blackRowSum / blackWeight)
     }
 
     private fun mapVisualToLogical(visual: Array<Piece?>, flipped: Boolean): Array<Piece?> {
@@ -408,17 +490,6 @@ class BoardStateTracker(
             }
         }
         return logical
-    }
-
-    private fun hasBothKings(pieces: Array<Piece?>): Boolean {
-        var hasW = false
-        var hasB = false
-        for (p in pieces) {
-            if (p?.type == PieceType.KING) {
-                if (p.color == PieceColor.WHITE) hasW = true else hasB = true
-            }
-        }
-        return hasW && hasB
     }
 
     private fun isStandardStartBoard(logical: Array<Piece?>): Boolean {
@@ -438,10 +509,6 @@ class BoardStateTracker(
         return true
     }
 
-    /**
-     * Renders a compact 8x8 ASCII/Unicode diagram from the player's visual perspective
-     * for live verification inside the floating control panel.
-     */
     fun renderVisualBoardPreview(): String {
         val g = game ?: return "Belum ada papan terbaca"
         val sb = StringBuilder()

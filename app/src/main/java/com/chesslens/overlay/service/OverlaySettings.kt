@@ -26,6 +26,8 @@ object OverlaySettings {
     private const val KEY_MOVE_TIME_MS = "move_time_ms"
     private const val KEY_TARGET_ELO = "target_elo"
     private const val KEY_PLAYER_SIDE = "player_side"
+    private const val KEY_PILL_X = "pill_x"
+    private const val KEY_PILL_Y = "pill_y"
 
     fun isAutoMode(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_AUTO_MODE, true)
@@ -64,6 +66,19 @@ object OverlaySettings {
     fun setPlayerSide(context: Context, side: PlayerSideMode) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString(KEY_PLAYER_SIDE, side.name)
+            .apply()
+    }
+
+    fun getPillX(context: Context): Int =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_PILL_X, 20)
+
+    fun getPillY(context: Context): Int =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_PILL_Y, 100)
+
+    fun setPillPosition(context: Context, x: Int, y: Int) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putInt(KEY_PILL_X, x)
+            .putInt(KEY_PILL_Y, y)
             .apply()
     }
 }

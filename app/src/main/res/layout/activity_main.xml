@@ -24,7 +24,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="v1.2.0 • Baca 64 Kotak Langsung • Elo 100–3300 • Anti-Ngawur"
+            android:text="v1.3.0 • Zero-Flicker 64-Square Vision • Elo 100–3300"
             android:textColor="@color/text_secondary"
             android:textSize="13sp" />
 
@@ -411,7 +411,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="YANG BARU DI v1.2.0"
+                    android:text="YANG BARU DI v1.3.0"
                     android:textColor="@color/accent_amber"
                     android:textSize="11sp"
                     android:textStyle="bold" />
@@ -421,7 +421,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
                     android:lineSpacingExtra="4dp"
-                    android:text="• Direct 64-Square Piece Reader: membaca langsung semua 64 kotak &amp; jenis bidak (P, N, B, R, Q, K) setiap giliran — tidak pernah selisih/ngawur lagi dan langsung jalan walau dibuka di tengah permainan!\n• Anti Polusi Panah Sendiri: warna panah &amp; badge chroma-keyed + pembacaan frame bersih sehingga panah tidak pernah dikira bidak.\n• 1-Pixel Grid Snapper: presisi penguncian kotak papan ditingkatkan ke akurasi 1 piksel.\n• Live 8×8 Board Preview: ketuk ikon ⚙ di pil mengambang untuk melihat diagram papan yang sedang terbaca secara live."
+                    android:text="• Zero-Flicker 2-State Vision: membaca 64 kotak hanya pada frame yang 100% bersih dari panah, serta mengunci snapshot panah statis agar tidak berkedip saat berpikir atau saat mengetuk bidak (Tap #1).\n• Hybrid 20×20 + 16×16 Piece Classifier: mengenali seluruh bidak secara langsung (anti selisih/drift, jalan di tengah game, kebal sorotan merah saat Raja Skak &amp; ring tangkapan).\n• Presisi Koordinat Layar Fisik: koreksi otomatis posisi status bar / kamera depan agar panah presisi 1:1 di semua HP.\n• Panel ⚙ Lengkap: daftar teks 3 langkah terbaik + diagram papan 8×8 live + penyimpanan posisi pil."
                     android:textColor="@color/text_secondary"
                     android:textSize="12.5sp" />
             </LinearLayout>

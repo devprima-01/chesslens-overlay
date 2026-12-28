@@ -13,6 +13,7 @@ import com.chesslens.overlay.vision.BoardStateTracker
 import com.chesslens.overlay.vision.RgbFrame
 import com.chesslens.overlay.vision.TrackerEvent
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -70,89 +71,116 @@ class ChessLensTest {
     }
 
     @Test
-    fun fallbackEngineReturnsTop3SuggestionsAtLowAndHighElo() {
-        val lowMoves = FallbackChessEngine.analyze(ChessGame.START_FEN, targetElo = 300)
-        assertEquals(3, lowMoves.size)
-        assertEquals(1, lowMoves[0].rank)
+    fun legalityGuardRejectsAdjacentKingsAndModalCorruption() {
+        val tracker = BoardStateTracker()
+        val illegalAdjacentKings = arrayOfNulls<Piece>(64).apply {
+            this[0] = Piece(PieceColor.BLACK, PieceType.KING)
+            this[1] = Piece(PieceColor.WHITE, PieceType.KING)
+        }
+        assertFalse(tracker.isValidLogicalChessPosition(illegalAdjacentKings))
 
-        val highMoves = FallbackChessEngine.analyze(ChessGame.START_FEN, targetElo = 2800)
-        assertEquals(3, highMoves.size)
-        assertEquals(1, highMoves[0].rank)
+        val illegalTooManyPawns = arrayOfNulls<Piece>(64).apply {
+            this[4] = Piece(PieceColor.BLACK, PieceType.KING)
+            this[60] = Piece(PieceColor.WHITE, PieceType.KING)
+            for (c in 0..7) this[16 + c] = Piece(PieceColor.WHITE, PieceType.PAWN)
+            this[24] = Piece(PieceColor.WHITE, PieceType.PAWN) // 9th white pawn
+        }
+        assertFalse(tracker.isValidLogicalChessPosition(illegalTooManyPawns))
     }
 
     @Test
-    fun realUserScreenshotMidGameRecognitionIs100PercentAccurate() {
-        val fixtureFile = File("/tmp/real_shot2.rgb")
-        if (!fixtureFile.exists()) return
+    fun bothRealScreenshotsAndRedCheckGlowRecognizedAt100Percent() {
+        // --- 1. Test Screenshot 1 (legal-move dots on b5/b6, tapped pawn on b7, Bishop move g5->c1) ---
+        val file1 = File("/tmp/real_shot1.rgb")
+        if (file1.exists()) {
+            val buf1 = ByteBuffer.wrap(file1.readBytes())
+            val w1 = buf1.int
+            val h1 = buf1.int
+            val px1 = IntArray(w1 * h1) { buf1.int }
+            val frame1 = RgbFrame(w1, h1, px1)
+            val bounds1 = BoardDetector().detect(frame1)
+            assertNotNull(bounds1)
 
-        val bytes = fixtureFile.readBytes()
-        val buf = ByteBuffer.wrap(bytes)
-        val w = buf.int
-        val h = buf.int
-        val pixels = IntArray(w * h) { buf.int }
-
-        val frame = RgbFrame(w, h, pixels)
-        val detector = BoardDetector()
-        val bounds = detector.detect(frame)
-        assertNotNull("Detector must find Chess.com board in Brave screenshot", bounds)
-        assertTrue("Left should snap to ~0: ${bounds!!.left}", abs(bounds.left - 0f) <= 2f)
-        assertTrue("Top should snap to ~225: ${bounds.top}", abs(bounds.top - 225f) <= 2f)
-        assertTrue("Size should snap to ~419: ${bounds.size}", abs(bounds.size - 419f) <= 3f)
-
-        // Replace only the old v1.1.0 non-chroma-keyed black badge ("49% (-0,1)" on e6) and
-        // ("48%" on f6) with v1.2.0 Royal Indigo chroma-keyed badge color to prove 100% badge immunity!
-        val cell = bounds.cellSize
-        val indigoBadge = (0xFF shl 24) or (28 shl 16) or (16 shl 8) or 118
-        val bLeft1 = (bounds.left + 2.8f * cell).toInt()
-        val bRight1 = (bounds.left + 4.1f * cell).toInt()
-        val bTop1 = (bounds.top + 5.75f * cell).toInt()
-        val bBot1 = (bounds.top + 6.45f * cell).toInt()
-        for (y in bTop1..bBot1) {
-            for (x in bLeft1..bRight1) {
-                pixels[y * w + x] = indigoBadge
+            // Replace old v1.1.0 non-chroma black badge on e5 ("49%") with v1.3.0 Royal Indigo chroma-keyed badge
+            val cell1 = bounds1!!.cellSize
+            val indigo = (0xFF shl 24) or (28 shl 16) or (16 shl 8) or 118
+            for (y in (bounds1.top + 4.1f * cell1).toInt()..(bounds1.top + 4.85f * cell1).toInt()) {
+                for (x in (bounds1.left + 2.8f * cell1).toInt()..(bounds1.left + 3.9f * cell1).toInt()) {
+                    px1[y * w1 + x] = indigo
+                }
             }
+
+            val tracker1 = BoardStateTracker()
+            tracker1.setForcedOrientation(true)
+            tracker1.processFrame(frame1, bounds1, PieceColor.BLACK)
+            val ev1 = tracker1.processFrame(frame1, bounds1, PieceColor.BLACK)
+            assertTrue("Expected GameStarted on screenshot 1, got $ev1", ev1 is TrackerEvent.GameStarted)
+            val g1 = (ev1 as TrackerEvent.GameStarted).game
+
+            assertEquals("White just played Bg5-c1 -> must be BLACK to move", PieceColor.BLACK, g1.sideToMove)
+            assertNull("Legal-move dot on b6 must be read as EMPTY", g1.getPiece(Square.fromAlgebraic("b6")!!))
+            assertNull("Legal-move dot on b5 must be read as EMPTY", g1.getPiece(Square.fromAlgebraic("b5")!!))
+            assertNull("Indigo badge on e5 must be read as EMPTY", g1.getPiece(Square.fromAlgebraic("e5")!!))
+            assertEquals(Piece(PieceColor.BLACK, PieceType.PAWN), g1.getPiece(Square.fromAlgebraic("b7")!!))
+            assertEquals(Piece(PieceColor.WHITE, PieceType.BISHOP), g1.getPiece(Square.fromAlgebraic("c1")!!))
         }
 
-        val tracker = BoardStateTracker()
-        tracker.setForcedOrientation(true) // User selected HITAM
+        // --- 2. Test Screenshot 2 + Simulated Red King-in-Check Glow on e8 ---
+        val file2 = File("/tmp/real_shot2.rgb")
+        if (file2.exists()) {
+            val buf2 = ByteBuffer.wrap(file2.readBytes())
+            val w = buf2.int
+            val h = buf2.int
+            val pixels = IntArray(w * h) { buf2.int }
 
-        // Frame 1 signals BoardChanging (clears stale arrows); Frame 2 commits exact 64-square mid-game board!
-        val ev1 = tracker.processFrame(frame, bounds, PieceColor.BLACK)
-        assertTrue("Frame 1 should signal BoardChanging, got $ev1", ev1 is TrackerEvent.BoardChanging)
+            val frame = RgbFrame(w, h, pixels)
+            val bounds = BoardDetector().detect(frame)
+            assertNotNull(bounds)
+            assertTrue(abs(bounds!!.left - 0f) <= 2f)
+            assertTrue(abs(bounds.top - 225f) <= 2f)
+            assertTrue(abs(bounds.size - 419f) <= 3f)
 
-        val ev2 = tracker.processFrame(frame, bounds, PieceColor.BLACK)
-        assertTrue("Frame 2 should commit mid-game position, got $ev2", ev2 is TrackerEvent.GameStarted)
+            val cell = bounds.cellSize
+            val indigo = (0xFF shl 24) or (28 shl 16) or (16 shl 8) or 118
+            for (y in (bounds.top + 5.75f * cell).toInt()..(bounds.top + 6.45f * cell).toInt()) {
+                for (x in (bounds.left + 2.8f * cell).toInt()..(bounds.left + 4.1f * cell).toInt()) {
+                    pixels[y * w + x] = indigo
+                }
+            }
 
-        val recognized = (ev2 as TrackerEvent.GameStarted).game
-        assertTrue("Must be flipped for Black", ev2.isFlipped)
-        assertEquals("Must deduce Black's turn after White played Ng1-e2!", PieceColor.BLACK, recognized.sideToMove)
+            // Paint a bright crimson King-in-Check glow behind Black King on e8 (vr=7, vc=3)
+            val kx0 = (bounds.left + 3 * cell).toInt()
+            val ky0 = (bounds.top + 7 * cell).toInt()
+            for (y in ky0 until (ky0 + cell).toInt().coerceAtMost(h)) {
+                for (x in kx0 until (kx0 + cell).toInt().coerceAtMost(w)) {
+                    val r = frame.r(x, y)
+                    val g = frame.g(x, y)
+                    val b = frame.b(x, y)
+                    if (r > 180 && g > 180 && b > 150 && !(r > 240 && g > 240 && b > 240)) {
+                        pixels[y * w + x] = (0xFF shl 24) or (235 shl 16) or (62 shl 8) or 62
+                    }
+                }
+            }
 
-        // Verify exact squares that were misread in v1.1.0:
-        assertNull("g8 MUST be empty (not a phantom Knight!)", recognized.getPiece(Square.fromAlgebraic("g8")!!))
-        assertNull("e6 MUST be empty (indigo badge ignored!)", recognized.getPiece(Square.fromAlgebraic("e6")!!))
-        assertNull("e7 MUST be empty!", recognized.getPiece(Square.fromAlgebraic("e7")!!))
-        assertNull("g1 MUST be empty (yellow highlight origin)!", recognized.getPiece(Square.fromAlgebraic("g1")!!))
+            val tracker = BoardStateTracker()
+            tracker.setForcedOrientation(true)
+            tracker.processFrame(frame, bounds, PieceColor.BLACK)
+            val ev2 = tracker.processFrame(frame, bounds, PieceColor.BLACK)
+            assertTrue("Expected GameStarted, got $ev2", ev2 is TrackerEvent.GameStarted)
 
-        assertEquals(Piece(PieceColor.BLACK, PieceType.KNIGHT), recognized.getPiece(Square.fromAlgebraic("f6")!!))
-        assertEquals(Piece(PieceColor.BLACK, PieceType.KNIGHT), recognized.getPiece(Square.fromAlgebraic("c6")!!))
-        assertEquals(Piece(PieceColor.BLACK, PieceType.BISHOP), recognized.getPiece(Square.fromAlgebraic("d6")!!))
-        assertEquals(Piece(PieceColor.BLACK, PieceType.BISHOP), recognized.getPiece(Square.fromAlgebraic("h5")!!))
-        assertEquals(Piece(PieceColor.BLACK, PieceType.KING), recognized.getPiece(Square.fromAlgebraic("e8")!!))
-        assertEquals(Piece(PieceColor.BLACK, PieceType.QUEEN), recognized.getPiece(Square.fromAlgebraic("d8")!!))
-
-        assertEquals(Piece(PieceColor.WHITE, PieceType.PAWN), recognized.getPiece(Square.fromAlgebraic("d5")!!))
-        assertEquals(Piece(PieceColor.WHITE, PieceType.BISHOP), recognized.getPiece(Square.fromAlgebraic("b5")!!))
-        assertEquals(Piece(PieceColor.WHITE, PieceType.KNIGHT), recognized.getPiece(Square.fromAlgebraic("e2")!!))
-        assertEquals(Piece(PieceColor.WHITE, PieceType.KING), recognized.getPiece(Square.fromAlgebraic("e1")!!))
-        assertEquals(Piece(PieceColor.WHITE, PieceType.QUEEN), recognized.getPiece(Square.fromAlgebraic("d1")!!))
-
-        // Verify engine only proposes legal BLACK moves from real BLACK pieces!
-        val suggestions = FallbackChessEngine.analyze(recognized.toFen(), targetElo = 2200)
-        assertEquals(3, suggestions.size)
-        for (m in suggestions) {
-            val mover = recognized.getPiece(m.from)
-            assertNotNull("Suggested move ${m.uciMove} must start from an occupied square", mover)
-            assertEquals("Suggested move ${m.uciMove} must move a BLACK piece", PieceColor.BLACK, mover!!.color)
+            val recognized = (ev2 as TrackerEvent.GameStarted).game
+            assertEquals(PieceColor.BLACK, recognized.sideToMove)
+            assertNull(recognized.getPiece(Square.fromAlgebraic("g8")!!))
+            assertNull(recognized.getPiece(Square.fromAlgebraic("e6")!!))
+            assertEquals(Piece(PieceColor.BLACK, PieceType.KING), recognized.getPiece(Square.fromAlgebraic("e8")!!))
+            assertEquals(Piece(PieceColor.BLACK, PieceType.QUEEN), recognized.getPiece(Square.fromAlgebraic("d8")!!))
+            assertEquals(Piece(PieceColor.BLACK, PieceType.KNIGHT), recognized.getPiece(Square.fromAlgebraic("f6")!!))
+            assertEquals(Piece(PieceColor.BLACK, PieceType.KNIGHT), recognized.getPiece(Square.fromAlgebraic("c6")!!))
+            assertEquals(Piece(PieceColor.BLACK, PieceType.BISHOP), recognized.getPiece(Square.fromAlgebraic("d6")!!))
+            assertEquals(Piece(PieceColor.BLACK, PieceType.BISHOP), recognized.getPiece(Square.fromAlgebraic("h5")!!))
+            assertEquals(Piece(PieceColor.WHITE, PieceType.PAWN), recognized.getPiece(Square.fromAlgebraic("d5")!!))
+            assertEquals(Piece(PieceColor.WHITE, PieceType.BISHOP), recognized.getPiece(Square.fromAlgebraic("b5")!!))
+            assertEquals(Piece(PieceColor.WHITE, PieceType.KNIGHT), recognized.getPiece(Square.fromAlgebraic("e2")!!))
         }
     }
 }

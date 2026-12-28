@@ -69,11 +69,17 @@ object OverlayServiceState {
 }
 
 /**
- * Foreground service that captures the live Android screen (Chrome, Brave, or any app) via MediaProjection,
- * locks onto the 8x8 grid with 1-pixel accuracy, directly recognizes all 64 squares via DirectBoardReader
- * on clean arrow-free frames, filters strictly to the player's turn, and draws chroma-keyed Stockfish arrows.
+ * Zero-flicker, zero-self-pollution 2-state monitor service:
+ * - SCANNING_CLEAN: Arrows are hidden; DirectBoardReader reads 100% unobstructed 64-square frames.
+ * - SHOWING_ARROWS: Static arrows are locked against a post-arrow RGB snapshot; ignores single-square
+ *   piece selection taps (Tap #1), and clears arrows instantly (<140ms) as soon as >=2 squares change!
  */
 class OverlayMonitorService : Service() {
+
+    private enum class MonitorPhase {
+        SCANNING_CLEAN,
+        SHOWING_ARROWS
+    }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -103,6 +109,13 @@ class OverlayMonitorService : Service() {
 
     private var lockedBounds: BoardBounds? = null
     private var latestSuggestions: List<MoveSuggestion> = emptyList()
+    private var cachedFenForSuggestions: String? = null
+    private var cachedSuggestionsForFen: List<MoveSuggestion> = emptyList()
+
+    @Volatile private var monitorPhase = MonitorPhase.SCANNING_CLEAN
+    @Volatile private var arrowSnapshotDueAtMs = 0L
+    private var postArrowSnapshot: Array<FloatArray>? = null
+
     private var monitorJob: Job? = null
     private var analyzeJob: Job? = null
     private var lastStatusLabel = "Cari papan..."
@@ -185,10 +198,12 @@ class OverlayMonitorService : Service() {
 
         if (sideChanged) {
             applyForcedOrientation()
-            clearArrows()
+            cachedFenForSuggestions = null
+            switchToCleanScan()
             manualSyncRequested = true
             updateUiStatus("Sync ${playerSideMode.displayLabel}...")
         } else if (eloChanged) {
+            cachedFenForSuggestions = null
             stateTracker.game?.let { evaluateTurnState(it) }
             updateUiStatus(lastStatusLabel)
         } else {
@@ -258,8 +273,8 @@ class OverlayMonitorService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 20
-            y = 100
+            x = OverlaySettings.getPillX(this@OverlayMonitorService)
+            y = OverlaySettings.getPillY(this@OverlayMonitorService)
         }
 
         floatingControlView = FloatingControlView(
@@ -269,7 +284,8 @@ class OverlayMonitorService : Service() {
             onScanClick = {
                 analyzeJob?.cancel()
                 stockfish.interruptSearch()
-                clearArrows()
+                cachedFenForSuggestions = null
+                switchToCleanScan()
                 stateTracker.reset()
                 applyForcedOrientation()
                 manualSyncRequested = true
@@ -342,20 +358,64 @@ class OverlayMonitorService : Service() {
 
             var tick = 0
             while (isActive) {
-                delay(145L)
+                delay(140L)
                 if (!autoMode && !manualSyncRequested) continue
 
                 val isManual = manualSyncRequested
                 if (isManual) {
                     manualSyncRequested = false
-                    // Allow 110ms after clearing arrows so VirtualDisplay delivers a 100% arrow-free frame
-                    clearArrows()
-                    delay(110L)
+                    switchToCleanScan()
+                    delay(120L)
                 }
 
                 val frame = captureLatestFrame() ?: continue
                 tick++
 
+                // ===== PHASE 2: SHOWING_ARROWS (Zero-flicker post-arrow snapshot watch) =====
+                if (monitorPhase == MonitorPhase.SHOWING_ARROWS && !isManual) {
+                    val bounds = lockedBounds
+                    if (bounds == null) {
+                        switchToCleanScan()
+                        continue
+                    }
+
+                    // Periodic board validity check (handles browser scrolling / switching tabs)
+                    if (tick % 8 == 0 && !boardDetector.isStillValid(frame, bounds)) {
+                        lockedBounds = null
+                        stateTracker.reset()
+                        applyForcedOrientation()
+                        switchToCleanScan()
+                        updateUiStatus("Cari papan...")
+                        continue
+                    }
+
+                    val now = System.currentTimeMillis()
+                    if (now < arrowSnapshotDueAtMs) {
+                        continue
+                    }
+
+                    val currentSnap = extract64SquareRgbSnapshot(frame, bounds)
+                    val refSnap = postArrowSnapshot
+                    if (refSnap == null) {
+                        postArrowSnapshot = currentSnap
+                        continue
+                    }
+
+                    // Count how many squares changed meaningfully relative to the static arrowed screen.
+                    // Tap #1 (selecting 1 piece) changes at most 1 square -> arrows stay rock-solid!
+                    // Playing any move (even right under Arrow #1) changes >=2 squares (from & to)!
+                    val changedSquares = countChangedSquares(refSnap, currentSnap, threshold = 18.5f)
+                    if (changedSquares >= 2) {
+                        analyzeJob?.cancel()
+                        stockfish.interruptSearch()
+                        switchToCleanScan()
+                        // Wait 120ms so VirtualDisplay flushes the hidden arrows before clean 64-square reading
+                        delay(120L)
+                    }
+                    continue
+                }
+
+                // ===== PHASE 1: SCANNING_CLEAN (100% arrow-free & badge-free board frames!) =====
                 val currentBounds = lockedBounds
                 val needDetect = when {
                     currentBounds == null -> true
@@ -373,15 +433,14 @@ class OverlayMonitorService : Service() {
                             abs(detected.size - currentBounds.size) > 4f
                         lockedBounds = detected
                         if (moved) {
-                            clearArrows()
+                            switchToCleanScan()
                             refreshOverlay()
                         }
                     } else if (currentBounds != null) {
                         lockedBounds = null
-                        clearArrows()
                         stateTracker.reset()
                         applyForcedOrientation()
-                        refreshOverlay()
+                        switchToCleanScan()
                         updateUiStatus("Cari papan...")
                         continue
                     }
@@ -393,7 +452,6 @@ class OverlayMonitorService : Service() {
                     continue
                 }
 
-                // On manual sync, read 2 quick frames so mid-game positions commit immediately & cleanly
                 var event = stateTracker.processFrame(frame, bounds, preferredSideOrNull())
                 if (isManual && event is TrackerEvent.BoardChanging) {
                     delay(90L)
@@ -403,18 +461,16 @@ class OverlayMonitorService : Service() {
 
                 when (event) {
                     is TrackerEvent.BoardChanging -> {
-                        // A piece is moving or just landed! Clear old arrows right now so the
-                        // very next frame (~145ms) is 100% arrow-free and badge-free!
                         analyzeJob?.cancel()
                         stockfish.interruptSearch()
-                        clearArrows()
+                        clearArrowsOnly()
                     }
                     is TrackerEvent.GameStarted -> {
-                        clearArrows()
+                        clearArrowsOnly()
                         evaluateTurnState(event.game, forcePlayerTurn = isManual)
                     }
                     is TrackerEvent.MoveDetected -> {
-                        clearArrows()
+                        clearArrowsOnly()
                         evaluateTurnState(event.game, forcePlayerTurn = isManual)
                     }
                     is TrackerEvent.WaitingForStart -> {
@@ -422,8 +478,17 @@ class OverlayMonitorService : Service() {
                         refreshOverlay()
                     }
                     is TrackerEvent.NoChange -> {
-                        if (isManual) {
-                            stateTracker.game?.let { evaluateTurnState(it, forcePlayerTurn = true) }
+                        val g = stateTracker.game
+                        if (isManual && g != null) {
+                            evaluateTurnState(g, forcePlayerTurn = true)
+                        } else if (g != null && isMyTurn(g) && latestSuggestions.isEmpty() && analyzeJob?.isActive != true) {
+                            // User tapped 2 squares without moving a piece -> restore cached suggestions instantly!
+                            val fen = g.toFen()
+                            if (fen == cachedFenForSuggestions && cachedSuggestionsForFen.isNotEmpty()) {
+                                showFinalSuggestions(cachedSuggestionsForFen)
+                            } else {
+                                evaluateTurnState(g)
+                            }
                         }
                     }
                 }
@@ -431,9 +496,6 @@ class OverlayMonitorService : Service() {
         }
     }
 
-    /**
-     * Strictly restricts Stockfish analysis and arrows to the USER's own turn.
-     */
     private fun evaluateTurnState(game: ChessGame, forcePlayerTurn: Boolean = false) {
         val mySide = resolvePlayerSide()
         if (forcePlayerTurn && game.sideToMove != mySide && !game.isKingInCheck(game.sideToMove)) {
@@ -443,12 +505,12 @@ class OverlayMonitorService : Service() {
         if (game.sideToMove != mySide) {
             analyzeJob?.cancel()
             stockfish.interruptSearch()
-            clearArrows()
+            switchToCleanScan()
             updateUiStatus("Giliran lawan...")
             return
         }
 
-        clearArrows()
+        clearArrowsOnly()
         updateUiStatus("Analisis...")
         triggerStockfish(game.toFen())
     }
@@ -457,27 +519,98 @@ class OverlayMonitorService : Service() {
         analyzeJob?.cancel()
         stockfish.interruptSearch()
         analyzeJob = serviceScope.launch {
-            stockfish.analyze(fen, moveTimeMs) { moves ->
+            val finalMoves = stockfish.analyze(fen, moveTimeMs) { progressMoves ->
                 val currentGame = stateTracker.game
                 if (!isMyTurn(currentGame)) {
-                    clearArrows()
+                    switchToCleanScan()
                     return@analyze
                 }
-                latestSuggestions = moves
-                val top = moves.firstOrNull()
+                latestSuggestions = progressMoves
+                val top = progressMoves.firstOrNull()
                 if (top != null) {
                     updateUiStatus("${top.uciMove} • ${top.winPercent}%")
                 }
                 refreshOverlay()
             }
+
+            val currentGame = stateTracker.game
+            if (isMyTurn(currentGame) && finalMoves.isNotEmpty()) {
+                cachedFenForSuggestions = fen
+                cachedSuggestionsForFen = finalMoves
+                showFinalSuggestions(finalMoves)
+            }
         }
     }
 
-    private fun clearArrows() {
+    private fun showFinalSuggestions(moves: List<MoveSuggestion>) {
+        latestSuggestions = moves
+        postArrowSnapshot = null
+        arrowSnapshotDueAtMs = System.currentTimeMillis() + 240L
+        monitorPhase = MonitorPhase.SHOWING_ARROWS
+        val top = moves.firstOrNull()
+        if (top != null) {
+            updateUiStatus("${top.uciMove} • ${top.winPercent}%")
+        }
+        refreshOverlay()
+    }
+
+    private fun switchToCleanScan() {
+        monitorPhase = MonitorPhase.SCANNING_CLEAN
+        postArrowSnapshot = null
+        clearArrowsOnly()
+    }
+
+    private fun clearArrowsOnly() {
         if (latestSuggestions.isNotEmpty()) {
             latestSuggestions = emptyList()
             refreshOverlay()
         }
+    }
+
+    /**
+     * Captures a compact 9-point RGB vector (27 floats) inside the middle 56% of each of the 64 squares.
+     */
+    private fun extract64SquareRgbSnapshot(frame: RgbFrame, bounds: BoardBounds): Array<FloatArray> {
+        val cell = bounds.cellSize
+        val w = frame.width
+        val h = frame.height
+        val offsets = floatArrayOf(0.24f, 0.50f, 0.76f)
+        return Array(64) { idx ->
+            val vr = idx / 8
+            val vc = idx % 8
+            val x0 = bounds.left + vc * cell
+            val y0 = bounds.top + vr * cell
+            val vec = FloatArray(27)
+            var k = 0
+            for (oy in offsets) {
+                val py = (y0 + cell * oy).toInt().coerceIn(0, h - 1)
+                for (ox in offsets) {
+                    val px = (x0 + cell * ox).toInt().coerceIn(0, w - 1)
+                    vec[k++] = frame.r(px, py).toFloat()
+                    vec[k++] = frame.g(px, py).toFloat()
+                    vec[k++] = frame.b(px, py).toFloat()
+                }
+            }
+            vec
+        }
+    }
+
+    private fun countChangedSquares(a: Array<FloatArray>, b: Array<FloatArray>, threshold: Float): Int {
+        var changed = 0
+        for (sq in 0 until 64) {
+            val va = a[sq]
+            val vb = b[sq]
+            var diffSum = 0f
+            for (i in va.indices) {
+                diffSum += abs(va[i] - vb[i])
+            }
+            // Average per-channel RGB delta across the 9 interior sample points
+            val meanDiff = diffSum / va.size
+            if (meanDiff >= threshold) {
+                changed++
+            }
+        }
+        return changed
     }
 
     private fun captureLatestFrame(): RgbFrame? {
@@ -545,7 +678,8 @@ class OverlayMonitorService : Service() {
             sideMode = playerSideMode,
             elo = targetElo,
             engineName = stockfish.engineName,
-            boardPreview = preview
+            boardPreview = preview,
+            suggestions = latestSuggestions
         )
         OverlayServiceState.update(
             OverlayStatus(
@@ -585,7 +719,7 @@ class OverlayMonitorService : Service() {
             PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("ChessLens v1.2 Aktif (Elo $targetElo)")
+            .setContentTitle("ChessLens v1.3 Aktif (Elo $targetElo)")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .setContentIntent(openIntent)

@@ -281,7 +281,7 @@ class BoardDetector {
         val mOddR = median(oddR); val mOddG = median(oddG); val mOddB = median(oddB)
 
         val separation = RgbFrame.colorDist(mEvenR, mEvenG, mEvenB, mOddR, mOddG, mOddB)
-        if (separation < 15f) return 0f
+        if (separation < 11.5f) return 0f
 
         var consistent = 0
         val tolerance = max(12f, separation * 0.42f)

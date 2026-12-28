@@ -13,14 +13,16 @@ import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.chesslens.overlay.engine.EloProfile
+import com.chesslens.overlay.engine.MoveSuggestion
+import com.chesslens.overlay.service.OverlaySettings
 import com.chesslens.overlay.service.PlayerSideMode
 import kotlin.math.abs
 
 /**
  * Collapsible, draggable floating control overlay:
- * - Collapsed pill: live status dot + move/turn label + color chip + settings toggle + rescan + eye + close
- * - Expanded panel: Player Color selector (AUTO/PUTIH/HITAM), Elo 100..3300 -/+ stepper,
- *   quick Elo presets, scan mode toggle, and a LIVE 8x8 recognized board preview!
+ * - Collapsed pill: live status dot + move/turn label + color chip + settings toggle + sync + eye + close
+ * - Expanded panel: Player Color selector, Elo 100..3300 stepper & presets, Top 3 Moves list,
+ *   and LIVE 8x8 recognized board preview!
  */
 @SuppressLint("ViewConstructor")
 class FloatingControlView(
@@ -52,6 +54,7 @@ class FloatingControlView(
     private val panelTitle: TextView
     private val eloValueText: TextView
     private val modeToggleChip: TextView
+    private val topMovesText: TextView
     private val boardPreviewText: TextView
     private val engineFooterText: TextView
     private val sideButtons = mutableMapOf<PlayerSideMode, TextView>()
@@ -69,8 +72,8 @@ class FloatingControlView(
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(24).toFloat()
-                setColor(Color.argb(238, 16, 20, 28))
-                setStroke(dp(1), Color.argb(150, 0, 230, 118))
+                setColor(Color.argb(240, 16, 20, 28))
+                setStroke(dp(1), Color.argb(160, 0, 232, 126))
             }
         }
 
@@ -99,7 +102,7 @@ class FloatingControlView(
             setExpanded(true)
         })
 
-        pillRow.addView(makeChip("⟳", Color.rgb(0, 230, 118)) {
+        pillRow.addView(makeChip("⟳", Color.rgb(0, 232, 126)) {
             onScanClick()
         })
 
@@ -119,23 +122,22 @@ class FloatingControlView(
             orientation = VERTICAL
             visibility = GONE
             setPadding(dp(12), dp(10), dp(12), dp(10))
-            layoutParams = LayoutParams(dp(282), LayoutParams.WRAP_CONTENT)
+            layoutParams = LayoutParams(dp(286), LayoutParams.WRAP_CONTENT)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(18).toFloat()
-                setColor(Color.argb(242, 14, 18, 26))
-                setStroke(dp(1), Color.argb(150, 0, 230, 118))
+                setColor(Color.argb(244, 14, 18, 26))
+                setStroke(dp(1), Color.argb(160, 0, 232, 126))
             }
         }
 
-        // Header
         val header = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, 0, 0, dp(8))
         }
         panelTitle = TextView(context).apply {
-            text = "♟ ChessLens v1.2"
+            text = "♟ ChessLens v1.3"
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
@@ -146,13 +148,12 @@ class FloatingControlView(
         header.addView(makeChip("✕", Color.rgb(255, 82, 82)) { onCloseClick() })
         expandedPanel.addView(header)
 
-        // Section: Warna Pemain
         expandedPanel.addView(makeSectionLabel("WARNA PEMAIN"))
         val sideRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 topMargin = dp(4)
-                bottomMargin = dp(10)
+                bottomMargin = dp(8)
             }
         }
         for (mode in listOf(PlayerSideMode.AUTO, PlayerSideMode.WHITE, PlayerSideMode.BLACK)) {
@@ -164,14 +165,13 @@ class FloatingControlView(
         }
         expandedPanel.addView(sideRow)
 
-        // Section: Elo Stepper (- / +)
         expandedPanel.addView(makeSectionLabel("KEKUATAN ENGINE (ELO 100 – 3300)"))
         val stepperRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 topMargin = dp(4)
-                bottomMargin = dp(6)
+                bottomMargin = dp(5)
             }
         }
         stepperRow.addView(makeStepperButton("−100") {
@@ -179,7 +179,7 @@ class FloatingControlView(
         })
         eloValueText = TextView(context).apply {
             text = "$currentElo • ${EloProfile.tierLabel(currentElo)}"
-            setTextColor(Color.rgb(0, 230, 118))
+            setTextColor(Color.rgb(0, 232, 126))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             gravity = Gravity.CENTER
@@ -191,7 +191,6 @@ class FloatingControlView(
         })
         expandedPanel.addView(stepperRow)
 
-        // Preset row 1
         val presetRow1 = LinearLayout(context).apply {
             orientation = HORIZONTAL
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
@@ -205,11 +204,10 @@ class FloatingControlView(
         }
         expandedPanel.addView(presetRow1)
 
-        // Preset row 2
         val presetRow2 = LinearLayout(context).apply {
             orientation = HORIZONTAL
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(10)
+                bottomMargin = dp(8)
             }
         }
         for ((elo, label) in listOf(1800 to "1800", 2200 to "2200", 2600 to "2600", 3300 to "MAX")) {
@@ -219,33 +217,53 @@ class FloatingControlView(
         }
         expandedPanel.addView(presetRow2)
 
-        // Live 8x8 recognized board preview!
-        expandedPanel.addView(makeSectionLabel("PAPAN YANG TERBACA LIVE"))
+        // Top 3 Moves live readout
+        expandedPanel.addView(makeSectionLabel("3 REKOMENDASI TERBAIK"))
+        topMovesText = TextView(context).apply {
+            text = "Menunggu giliran Anda..."
+            setTextColor(Color.rgb(175, 248, 255))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.MONOSPACE
+            setPadding(dp(8), dp(5), dp(8), dp(5))
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(3)
+                bottomMargin = dp(7)
+            }
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(9).toFloat()
+                setColor(Color.argb(135, 20, 14, 68))
+                setStroke(dp(1), Color.argb(90, 0, 176, 255))
+            }
+        }
+        expandedPanel.addView(topMovesText)
+
+        // Live 8x8 recognized board preview
+        expandedPanel.addView(makeSectionLabel("PAPAN YANG TERBACA LIVE (64 KOTAK)"))
         boardPreviewText = TextView(context).apply {
             text = "Belum ada papan terbaca"
             setTextColor(Color.rgb(226, 232, 240))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             typeface = Typeface.MONOSPACE
             gravity = Gravity.CENTER
-            setPadding(dp(6), dp(6), dp(6), dp(6))
+            setPadding(dp(6), dp(5), dp(6), dp(5))
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(4)
+                topMargin = dp(3)
                 bottomMargin = dp(8)
             }
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(10).toFloat()
-                setColor(Color.argb(140, 6, 10, 16))
+                setColor(Color.argb(145, 6, 10, 16))
                 setStroke(dp(1), Color.argb(70, 148, 163, 184))
             }
         }
         expandedPanel.addView(boardPreviewText)
 
-        // Action row
         val actionRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(6)
+                bottomMargin = dp(5)
             }
         }
         modeToggleChip = makeSegmentButton("AUTO") { onToggleAutoClick() }
@@ -255,9 +273,9 @@ class FloatingControlView(
         expandedPanel.addView(actionRow)
 
         engineFooterText = TextView(context).apply {
-            text = "Stockfish • Siap"
+            text = "Stockfish 19 • Siap"
             setTextColor(Color.rgb(148, 163, 184))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
             gravity = Gravity.CENTER
             setPadding(0, dp(2), 0, 0)
         }
@@ -288,7 +306,8 @@ class FloatingControlView(
         sideMode: PlayerSideMode,
         elo: Int,
         engineName: String,
-        boardPreview: String? = null
+        boardPreview: String? = null,
+        suggestions: List<MoveSuggestion> = emptyList()
     ) {
         post {
             currentSide = sideMode
@@ -298,7 +317,7 @@ class FloatingControlView(
             statusDot.background = makeDot(
                 when {
                     !visible -> Color.GRAY
-                    boardLocked -> Color.rgb(0, 230, 118)
+                    boardLocked -> Color.rgb(0, 232, 126)
                     else -> Color.rgb(255, 193, 7)
                 }
             )
@@ -316,10 +335,19 @@ class FloatingControlView(
             )
             visBtn.alpha = if (visible) 1f else 0.4f
 
-            panelTitle.text = "♟ ChessLens • $currentElo"
+            panelTitle.text = "♟ ChessLens v1.3 • $currentElo"
             eloValueText.text = "$currentElo • ${EloProfile.tierLabel(currentElo)}"
             modeToggleChip.text = if (autoMode) "Scan: AUTO" else "Scan: 1-TAP"
             modeToggleChip.setTextColor(if (autoMode) Color.rgb(41, 182, 246) else Color.rgb(255, 183, 77))
+
+            topMovesText.text = if (suggestions.isEmpty()) {
+                label
+            } else {
+                suggestions.sortedBy { it.rank }.joinToString("\n") { m ->
+                    "#${m.rank} ${m.uciMove}  •  ${m.winPercent}% (${m.evalLabel})"
+                }
+            }
+
             if (boardPreview != null) {
                 boardPreviewText.text = boardPreview
             }
@@ -336,7 +364,7 @@ class FloatingControlView(
             btn.background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(10).toFloat()
-                setColor(if (active) Color.rgb(0, 230, 118) else Color.argb(40, 255, 255, 255))
+                setColor(if (active) Color.rgb(0, 232, 126) else Color.argb(40, 255, 255, 255))
             }
         }
         for ((presetElo, btn) in presetButtons) {
@@ -470,6 +498,12 @@ class FloatingControlView(
                         }
                     }
                     true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (dragging) {
+                        OverlaySettings.setPillPosition(context, layoutParams.x, layoutParams.y)
+                    }
+                    dragging
                 }
                 else -> false
             }
