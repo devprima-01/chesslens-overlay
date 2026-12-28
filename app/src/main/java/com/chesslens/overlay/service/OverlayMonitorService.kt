@@ -70,8 +70,8 @@ object OverlayServiceState {
 
 /**
  * Foreground service that captures the live Android screen (Chrome, Brave, or any app) via MediaProjection,
- * auto-detects chessboards and game starts, filters analysis strictly to the player's own turn,
- * supports dynamic Elo 100..3300, and draws a crisp collapsible floating overlay.
+ * locks onto the 8x8 grid with 1-pixel accuracy, directly recognizes all 64 squares via DirectBoardReader
+ * on clean arrow-free frames, filters strictly to the player's turn, and draws chroma-keyed Stockfish arrows.
  */
 class OverlayMonitorService : Service() {
 
@@ -99,8 +99,7 @@ class OverlayMonitorService : Service() {
     @Volatile private var moveTimeMs = 500
     @Volatile private var targetElo = EloProfile.DEFAULT_ELO
     @Volatile private var playerSideMode = PlayerSideMode.AUTO
-    @Volatile private var manualScanRequested = false
-    @Volatile private var forceRedetectRequested = false
+    @Volatile private var manualSyncRequested = false
 
     private var lockedBounds: BoardBounds? = null
     private var latestSuggestions: List<MoveSuggestion> = emptyList()
@@ -186,11 +185,15 @@ class OverlayMonitorService : Service() {
 
         if (sideChanged) {
             applyForcedOrientation()
-            stateTracker.game?.let { evaluateTurnState(it) } ?: refreshOverlay()
+            clearArrows()
+            manualSyncRequested = true
+            updateUiStatus("Sync ${playerSideMode.displayLabel}...")
         } else if (eloChanged) {
             stateTracker.game?.let { evaluateTurnState(it) }
+            updateUiStatus(lastStatusLabel)
+        } else {
+            updateUiStatus(lastStatusLabel)
         }
-        updateUiStatus(lastStatusLabel)
     }
 
     private fun applyForcedOrientation() {
@@ -208,6 +211,12 @@ class OverlayMonitorService : Service() {
         PlayerSideMode.AUTO -> if (stateTracker.isFlipped) PieceColor.BLACK else PieceColor.WHITE
     }
 
+    private fun preferredSideOrNull(): PieceColor? = when (playerSideMode) {
+        PlayerSideMode.WHITE -> PieceColor.WHITE
+        PlayerSideMode.BLACK -> PieceColor.BLACK
+        PlayerSideMode.AUTO -> null
+    }
+
     private fun isMyTurn(game: ChessGame?): Boolean {
         if (game == null) return false
         return game.sideToMove == resolvePlayerSide()
@@ -223,7 +232,6 @@ class OverlayMonitorService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        // 1. Full-screen transparent click-through arrow layer
         val arrowParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -242,7 +250,6 @@ class OverlayMonitorService : Service() {
         arrowOverlayView = ArrowOverlayView(this)
         windowManager.addView(arrowOverlayView, arrowParams)
 
-        // 2. Collapsible draggable floating control bar/panel
         val controlParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -260,10 +267,13 @@ class OverlayMonitorService : Service() {
             windowManager = windowManager,
             layoutParams = controlParams,
             onScanClick = {
-                forceRedetectRequested = true
-                manualScanRequested = true
+                analyzeJob?.cancel()
+                stockfish.interruptSearch()
                 clearArrows()
-                updateUiStatus("Memindai...")
+                stateTracker.reset()
+                applyForcedOrientation()
+                manualSyncRequested = true
+                updateUiStatus("Sync posisi...")
             },
             onToggleAutoClick = {
                 autoMode = !autoMode
@@ -272,9 +282,6 @@ class OverlayMonitorService : Service() {
             },
             onSideSelected = { sideMode ->
                 applySettingsLive(autoMode, moveTimeMs, targetElo, sideMode)
-                if (stateTracker.game == null) {
-                    updateUiStatus("Sisi: ${sideMode.displayLabel}")
-                }
             },
             onEloChanged = { newElo ->
                 applySettingsLive(autoMode, moveTimeMs, newElo, playerSideMode)
@@ -297,9 +304,9 @@ class OverlayMonitorService : Service() {
         screenH = metrics.heightPixels
         val density = metrics.densityDpi
 
-        captureScale = if (screenW >= 900) 2 else 1
-        val capW = (screenW / captureScale).coerceAtLeast(320)
-        val capH = (screenH / captureScale).coerceAtLeast(480)
+        captureScale = if (screenW >= 960) 2 else 1
+        val capW = (screenW / captureScale).coerceAtLeast(360)
+        val capH = (screenH / captureScale).coerceAtLeast(540)
 
         val projectionManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         val projection = projectionManager.getMediaProjection(resultCode, data)
@@ -335,12 +342,16 @@ class OverlayMonitorService : Service() {
 
             var tick = 0
             while (isActive) {
-                // Snappy 160ms poll rate for instant reaction when pieces move
-                delay(160L)
-                if (!autoMode && !manualScanRequested) continue
+                delay(145L)
+                if (!autoMode && !manualSyncRequested) continue
 
-                val isManual = manualScanRequested
-                manualScanRequested = false
+                val isManual = manualSyncRequested
+                if (isManual) {
+                    manualSyncRequested = false
+                    // Allow 110ms after clearing arrows so VirtualDisplay delivers a 100% arrow-free frame
+                    clearArrows()
+                    delay(110L)
+                }
 
                 val frame = captureLatestFrame() ?: continue
                 tick++
@@ -348,19 +359,18 @@ class OverlayMonitorService : Service() {
                 val currentBounds = lockedBounds
                 val needDetect = when {
                     currentBounds == null -> true
-                    forceRedetectRequested -> true
-                    tick % 6 == 0 -> !boardDetector.isStillValid(frame, currentBounds)
+                    isManual -> true
+                    tick % 8 == 0 -> !boardDetector.isStillValid(frame, currentBounds)
                     else -> false
                 }
-                forceRedetectRequested = false
 
                 if (needDetect) {
                     val detected = boardDetector.detect(frame)
                     if (detected != null) {
                         val moved = currentBounds == null ||
-                            abs(detected.left - currentBounds.left) > 8f ||
-                            abs(detected.top - currentBounds.top) > 8f ||
-                            abs(detected.size - currentBounds.size) > 8f
+                            abs(detected.left - currentBounds.left) > 4f ||
+                            abs(detected.top - currentBounds.top) > 4f ||
+                            abs(detected.size - currentBounds.size) > 4f
                         lockedBounds = detected
                         if (moved) {
                             clearArrows()
@@ -370,6 +380,7 @@ class OverlayMonitorService : Service() {
                         lockedBounds = null
                         clearArrows()
                         stateTracker.reset()
+                        applyForcedOrientation()
                         refreshOverlay()
                         updateUiStatus("Cari papan...")
                         continue
@@ -382,27 +393,37 @@ class OverlayMonitorService : Service() {
                     continue
                 }
 
-                when (val event = stateTracker.processFrame(frame, bounds)) {
+                // On manual sync, read 2 quick frames so mid-game positions commit immediately & cleanly
+                var event = stateTracker.processFrame(frame, bounds, preferredSideOrNull())
+                if (isManual && event is TrackerEvent.BoardChanging) {
+                    delay(90L)
+                    val confirmFrame = captureLatestFrame() ?: frame
+                    event = stateTracker.processFrame(confirmFrame, bounds, preferredSideOrNull())
+                }
+
+                when (event) {
+                    is TrackerEvent.BoardChanging -> {
+                        // A piece is moving or just landed! Clear old arrows right now so the
+                        // very next frame (~145ms) is 100% arrow-free and badge-free!
+                        analyzeJob?.cancel()
+                        stockfish.interruptSearch()
+                        clearArrows()
+                    }
                     is TrackerEvent.GameStarted -> {
                         clearArrows()
-                        evaluateTurnState(event.game)
+                        evaluateTurnState(event.game, forcePlayerTurn = isManual)
                     }
                     is TrackerEvent.MoveDetected -> {
-                        // Immediately remove previous move arrows so stale arrows NEVER linger!
                         clearArrows()
-                        evaluateTurnState(event.game)
+                        evaluateTurnState(event.game, forcePlayerTurn = isManual)
                     }
                     is TrackerEvent.WaitingForStart -> {
-                        if (isManual) {
-                            updateUiStatus("Tunggu start...")
-                        } else if (lastStatusLabel != "Tunggu start...") {
-                            updateUiStatus("Tunggu start...")
-                        }
+                        updateUiStatus("Cari bidak...")
                         refreshOverlay()
                     }
                     is TrackerEvent.NoChange -> {
                         if (isManual) {
-                            stateTracker.game?.let { evaluateTurnState(it) }
+                            stateTracker.game?.let { evaluateTurnState(it, forcePlayerTurn = true) }
                         }
                     }
                 }
@@ -412,10 +433,13 @@ class OverlayMonitorService : Service() {
 
     /**
      * Strictly restricts Stockfish analysis and arrows to the USER's own turn.
-     * On the opponent's turn, interrupts Stockfish and clears all arrows immediately.
      */
-    private fun evaluateTurnState(game: ChessGame) {
+    private fun evaluateTurnState(game: ChessGame, forcePlayerTurn: Boolean = false) {
         val mySide = resolvePlayerSide()
+        if (forcePlayerTurn && game.sideToMove != mySide && !game.isKingInCheck(game.sideToMove)) {
+            game.sideToMove = mySide
+        }
+
         if (game.sideToMove != mySide) {
             analyzeJob?.cancel()
             stockfish.interruptSearch()
@@ -424,7 +448,6 @@ class OverlayMonitorService : Service() {
             return
         }
 
-        // My turn -> immediately analyze and display fresh arrows
         clearArrows()
         updateUiStatus("Analisis...")
         triggerStockfish(game.toFen())
@@ -513,6 +536,7 @@ class OverlayMonitorService : Service() {
     private fun updateUiStatus(label: String) {
         lastStatusLabel = label
         val locked = lockedBounds != null
+        val preview = stateTracker.renderVisualBoardPreview()
         floatingControlView?.updateState(
             label = label,
             boardLocked = locked,
@@ -520,7 +544,8 @@ class OverlayMonitorService : Service() {
             visible = arrowsVisible,
             sideMode = playerSideMode,
             elo = targetElo,
-            engineName = stockfish.engineName
+            engineName = stockfish.engineName,
+            boardPreview = preview
         )
         OverlayServiceState.update(
             OverlayStatus(
@@ -560,7 +585,7 @@ class OverlayMonitorService : Service() {
             PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("ChessLens Aktif (Elo $targetElo)")
+            .setContentTitle("ChessLens v1.2 Aktif (Elo $targetElo)")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .setContentIntent(openIntent)

@@ -19,8 +19,8 @@ import kotlin.math.abs
 /**
  * Collapsible, draggable floating control overlay:
  * - Collapsed pill: live status dot + move/turn label + color chip + settings toggle + rescan + eye + close
- * - Expanded panel: dark translucent floating window with Player Color selector (AUTO/PUTIH/HITAM),
- *   Elo 100..3300 -/+ stepper, quick Elo presets (400..MAX), scan mode toggle, and engine status.
+ * - Expanded panel: Player Color selector (AUTO/PUTIH/HITAM), Elo 100..3300 -/+ stepper,
+ *   quick Elo presets, scan mode toggle, and a LIVE 8x8 recognized board preview!
  */
 @SuppressLint("ViewConstructor")
 class FloatingControlView(
@@ -52,6 +52,7 @@ class FloatingControlView(
     private val panelTitle: TextView
     private val eloValueText: TextView
     private val modeToggleChip: TextView
+    private val boardPreviewText: TextView
     private val engineFooterText: TextView
     private val sideButtons = mutableMapOf<PlayerSideMode, TextView>()
     private val presetButtons = mutableMapOf<Int, TextView>()
@@ -118,12 +119,12 @@ class FloatingControlView(
             orientation = VERTICAL
             visibility = GONE
             setPadding(dp(12), dp(10), dp(12), dp(10))
-            layoutParams = LayoutParams(dp(278), LayoutParams.WRAP_CONTENT)
+            layoutParams = LayoutParams(dp(282), LayoutParams.WRAP_CONTENT)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(18).toFloat()
-                setColor(Color.argb(240, 14, 18, 26))
-                setStroke(dp(1), Color.argb(140, 0, 230, 118))
+                setColor(Color.argb(242, 14, 18, 26))
+                setStroke(dp(1), Color.argb(150, 0, 230, 118))
             }
         }
 
@@ -134,7 +135,7 @@ class FloatingControlView(
             setPadding(0, 0, 0, dp(8))
         }
         panelTitle = TextView(context).apply {
-            text = "♟ ChessLens"
+            text = "♟ ChessLens v1.2"
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
@@ -218,6 +219,28 @@ class FloatingControlView(
         }
         expandedPanel.addView(presetRow2)
 
+        // Live 8x8 recognized board preview!
+        expandedPanel.addView(makeSectionLabel("PAPAN YANG TERBACA LIVE"))
+        boardPreviewText = TextView(context).apply {
+            text = "Belum ada papan terbaca"
+            setTextColor(Color.rgb(226, 232, 240))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.MONOSPACE
+            gravity = Gravity.CENTER
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(4)
+                bottomMargin = dp(8)
+            }
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(10).toFloat()
+                setColor(Color.argb(140, 6, 10, 16))
+                setStroke(dp(1), Color.argb(70, 148, 163, 184))
+            }
+        }
+        expandedPanel.addView(boardPreviewText)
+
         // Action row
         val actionRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
@@ -227,7 +250,7 @@ class FloatingControlView(
         }
         modeToggleChip = makeSegmentButton("AUTO") { onToggleAutoClick() }
         actionRow.addView(modeToggleChip)
-        actionRow.addView(makeSegmentButton("⟳ Pindai") { onScanClick() })
+        actionRow.addView(makeSegmentButton("⟳ Sync") { onScanClick() })
         actionRow.addView(makeSegmentButton("👁 Panah") { onToggleVisibleClick() })
         expandedPanel.addView(actionRow)
 
@@ -264,7 +287,8 @@ class FloatingControlView(
         visible: Boolean,
         sideMode: PlayerSideMode,
         elo: Int,
-        engineName: String
+        engineName: String,
+        boardPreview: String? = null
     ) {
         post {
             currentSide = sideMode
@@ -296,6 +320,9 @@ class FloatingControlView(
             eloValueText.text = "$currentElo • ${EloProfile.tierLabel(currentElo)}"
             modeToggleChip.text = if (autoMode) "Scan: AUTO" else "Scan: 1-TAP"
             modeToggleChip.setTextColor(if (autoMode) Color.rgb(41, 182, 246) else Color.rgb(255, 183, 77))
+            if (boardPreview != null) {
+                boardPreviewText.text = boardPreview
+            }
             engineFooterText.text = "$engineName • $label"
 
             refreshHighlightStates()

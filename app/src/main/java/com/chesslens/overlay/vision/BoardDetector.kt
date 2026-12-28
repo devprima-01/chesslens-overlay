@@ -7,7 +7,8 @@ import kotlin.math.roundToInt
 
 /**
  * Automatically locates an 8x8 chessboard anywhere on screen (Chrome, Brave, or native apps)
- * using periodic edge-line detection combined with checkerboard corner-color verification.
+ * using periodic edge-line detection, checkerboard corner-color verification, and
+ * full-resolution 1-pixel internal grid line snapping.
  */
 class BoardDetector {
 
@@ -22,7 +23,7 @@ class BoardDetector {
 
         val candidates = mutableListOf<Triple<Int, Int, Int>>() // (left, top, size)
 
-        // 1. Edge-projection periodic peak finder (handles arbitrary positions & browser zoom)
+        // 1. Edge-projection periodic peak finder
         val xGrad = FloatArray(w)
         val yGrad = FloatArray(h)
         for (y in 1 until h - 1) {
@@ -48,8 +49,7 @@ class BoardDetector {
             }
         }
 
-        // 2. Fast portrait/browser-width sweep fallback (Chess.com / Lichess in Chrome & Brave
-        // typically span 88%-100% of screen width centered horizontally)
+        // 2. Fast portrait/browser-width sweep fallback
         val minDim = min(w, h)
         val widthFractions = floatArrayOf(1.0f, 0.96f, 0.92f, 0.88f, 0.82f, 0.75f)
         for (frac in widthFractions) {
@@ -65,7 +65,6 @@ class BoardDetector {
             }
         }
 
-        // Evaluate all candidates using checkerboard alternating-color score
         var bestLeft = 0
         var bestTop = 0
         var bestSize = 0
@@ -83,7 +82,6 @@ class BoardDetector {
 
         if (bestScore < 0.68f) return null
 
-        // Local refinement around the best candidate (+/- 4 px in downscaled coords)
         var rLeft = bestLeft
         var rTop = bestTop
         var rSize = bestSize
@@ -109,11 +107,94 @@ class BoardDetector {
 
         if (rScore < 0.70f) return null
 
-        return BoardBounds(
-            left = rLeft * scale,
-            top = rTop * scale,
-            size = rSize * scale,
+        // 3. Snap to exact 1-pixel internal 8x8 grid boundaries on fullFrame
+        return refineExactGrid(
+            frame = fullFrame,
+            coarseLeft = rLeft * scale,
+            coarseTop = rTop * scale,
+            coarseSize = rSize * scale,
             confidence = rScore
+        )
+    }
+
+    /**
+     * Aligns [left, top, size] to 1-pixel precision by maximizing luminance step contrast across
+     * the 7 internal vertical and 7 internal horizontal checkerboard grid lines.
+     */
+    private fun refineExactGrid(
+        frame: RgbFrame,
+        coarseLeft: Float,
+        coarseTop: Float,
+        coarseSize: Float,
+        confidence: Float
+    ): BoardBounds {
+        val w = frame.width
+        val h = frame.height
+        val cLeft = coarseLeft.roundToInt()
+        val cTop = coarseTop.roundToInt()
+        val cSize = coarseSize.roundToInt()
+        val searchPad = max(6, (frame.width * 0.025f).roundToInt())
+
+        val y0s = (cTop + cSize * 0.08f).toInt().coerceIn(0, h - 1)
+        val y1s = (cTop + cSize * 0.92f).toInt().coerceIn(y0s, h - 1)
+        val ySamples = IntArray(24) { k -> y0s + (k * (y1s - y0s)) / 23 }
+
+        var bestXScore = -1f
+        var bestL = cLeft.coerceIn(0, max(0, w - 64))
+        var bestW = cSize.coerceIn(64, w - bestL)
+
+        val minL = (cLeft - searchPad).coerceAtLeast(0)
+        val maxL = (cLeft + searchPad).coerceAtMost(w - 64)
+        for (l in minL..maxL) {
+            val minSz = (cSize - searchPad).coerceAtLeast(64)
+            val maxSz = (cSize + searchPad).coerceAtMost(w - l)
+            for (sz in minSz..maxSz) {
+                var sc = 0f
+                for (i in 1..7) {
+                    val gx = (l + i * sz / 8f).roundToInt()
+                    if (gx in 1 until w) {
+                        for (y in ySamples) {
+                            sc += abs(frame.luma(gx, y) - frame.luma(gx - 1, y))
+                        }
+                    }
+                }
+                if (sc > bestXScore) {
+                    bestXScore = sc
+                    bestL = l
+                    bestW = sz
+                }
+            }
+        }
+
+        val x0s = (bestL + bestW * 0.08f).toInt().coerceIn(0, w - 1)
+        val x1s = (bestL + bestW * 0.92f).toInt().coerceIn(x0s, w - 1)
+        val xSamples = IntArray(24) { k -> x0s + (k * (x1s - x0s)) / 23 }
+
+        var bestYScore = -1f
+        var bestT = cTop.coerceIn(0, max(0, h - bestW))
+        val minT = (cTop - searchPad - 4).coerceAtLeast(0)
+        val maxT = (cTop + searchPad + 4).coerceAtMost(h - bestW)
+        for (t in minT..maxT) {
+            var sc = 0f
+            for (j in 1..7) {
+                val gy = (t + j * bestW / 8f).roundToInt()
+                if (gy in 1 until h) {
+                    for (x in xSamples) {
+                        sc += abs(frame.luma(x, gy) - frame.luma(x, gy - 1))
+                    }
+                }
+            }
+            if (sc > bestYScore) {
+                bestYScore = sc
+                bestT = t
+            }
+        }
+
+        return BoardBounds(
+            left = bestL.toFloat(),
+            top = bestT.toFloat(),
+            size = bestW.toFloat(),
+            confidence = confidence
         )
     }
 
@@ -130,9 +211,6 @@ class BoardDetector {
         return scoreCheckerboard(small, l, t, sz) >= 0.62f
     }
 
-    /**
-     * Finds intervals [start, start + size] whose 9 equally spaced grid lines have strong gradient peaks.
-     */
     private fun findPeriodicSpans(profile: FloatArray, minSize: Int, maxSize: Int): List<Pair<Int, Int>> {
         val n = profile.size
         val results = mutableListOf<Triple<Int, Int, Float>>()
@@ -145,13 +223,11 @@ class BoardDetector {
             var start = 0
             while (start + size < n) {
                 var sum = 0f
-                // Internal 7 grid lines are strongest (even on borderless boards)
                 for (i in 1..7) {
                     val idx = (start + i * cell).roundToInt().coerceIn(1, n - 2)
                     val localMax = max(profile[idx], max(profile[idx - 1], profile[idx + 1]))
                     sum += localMax
                 }
-                // Penalize non-grid midpoints so uniform noisy areas don't score high
                 var midSum = 0f
                 for (i in 0..7) {
                     val mid = (start + (i + 0.5f) * cell).roundToInt().coerceIn(0, n - 1)
@@ -171,10 +247,6 @@ class BoardDetector {
             .map { it.first to it.second }
     }
 
-    /**
-     * Verifies whether [left, top, size] is a real 8x8 alternating checkerboard.
-     * Samples the upper-left corner margin of each cell (unobstructed by chess pieces).
-     */
     internal fun scoreCheckerboard(frame: RgbFrame, left: Int, top: Int, size: Int): Float {
         if (left < 0 || top < 0 || left + size > frame.width || top + size > frame.height || size < 32) {
             return 0f
@@ -191,8 +263,7 @@ class BoardDetector {
 
         for (r in 0..7) {
             for (c in 0..7) {
-                // Sample a 2x2 patch near top-left corner of cell (12%-20% inset) to avoid pieces & borders
-                val sx = (left + c * cell + cell * 0.14f).toInt().coerceIn(0, frame.width - 2)
+                val sx = (left + c * cell + cell * 0.84f).toInt().coerceIn(0, frame.width - 2)
                 val sy = (top + r * cell + cell * 0.14f).toInt().coerceIn(0, frame.height - 2)
                 val avgR = (frame.r(sx, sy) + frame.r(sx + 1, sy) + frame.r(sx, sy + 1) + frame.r(sx + 1, sy + 1)) / 4f
                 val avgG = (frame.g(sx, sy) + frame.g(sx + 1, sy) + frame.g(sx, sy + 1) + frame.g(sx + 1, sy + 1)) / 4f
@@ -206,7 +277,6 @@ class BoardDetector {
             }
         }
 
-        // Use medians (robust against 2-4 highlighted last-move squares or coordinate labels)
         val mEvenR = median(evenR); val mEvenG = median(evenG); val mEvenB = median(evenB)
         val mOddR = median(oddR); val mOddG = median(oddG); val mOddB = median(oddB)
 

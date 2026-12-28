@@ -2,441 +2,477 @@ package com.chesslens.overlay.vision
 
 import com.chesslens.overlay.chess.ChessGame
 import com.chesslens.overlay.chess.ChessMove
+import com.chesslens.overlay.chess.Piece
 import com.chesslens.overlay.chess.PieceColor
 import com.chesslens.overlay.chess.PieceType
 import com.chesslens.overlay.chess.Square
 import kotlin.math.abs
 
-/**
- * Compact visual signature of one square on the 8x8 chessboard.
- */
-data class SquareSignature(
-    val bgR: Float,
-    val bgG: Float,
-    val bgB: Float,
-    val bgLuma: Float,         // corner background luminance
-    val occupancy: Float,      // top-4 contrast delta inside center patch
-    val occupiedPixels: Int,   // how many of the 16 center samples strongly differ from bg
-    val coreLuma: Float,       // inner 2x2 patch luminance (robust White vs Black piece indicator)
-    val maxLuma: Float,        // brightest pixel in center patch
-    val minLuma: Float,        // darkest pixel in center patch
-    val patch: FloatArray      // 4x4 downsampled luminance grid of center region
-) {
-    /**
-     * Visual difference robust against uniform background tint changes (yellow highlights).
-     */
-    fun diffFrom(other: SquareSignature): Float {
-        val diffs = FloatArray(patch.size) { i -> abs(patch[i] - other.patch[i]) }
-        diffs.sort()
-        val top4Patch = (diffs[12] + diffs[13] + diffs[14] + diffs[15]) / 4f
-        val occDiff = abs(occupancy - other.occupancy)
-        val coreDiff = abs(coreLuma - other.coreLuma)
-        return maxOf(top4Patch, occDiff, coreDiff * 0.9f)
-    }
-
-    /**
-     * True when the square looks like a tiny Chess.com legal-move dot on an empty square
-     * rather than a real chess piece.
-     */
-    fun isLikelyEmptyWithDot(): Boolean {
-        val bgDelta = abs(coreLuma - bgLuma)
-        return occupiedPixels <= 4 && occupancy < 42f && bgDelta < 45f
-    }
-}
-
 sealed class TrackerEvent {
     data class GameStarted(val game: ChessGame, val isFlipped: Boolean) : TrackerEvent()
-    data class MoveDetected(val game: ChessGame, val lastMove: ChessMove, val isFlipped: Boolean) : TrackerEvent()
+    data class MoveDetected(val game: ChessGame, val lastMove: ChessMove?, val isFlipped: Boolean) : TrackerEvent()
+    object BoardChanging : TrackerEvent()
     object NoChange : TrackerEvent()
     object WaitingForStart : TrackerEvent()
 }
 
 /**
- * Tracks a live chessboard from screen frames:
- * 1. Supports explicit player orientation (White/Black) or automatic White-vs-Black detection.
- * 2. Detects starting position accurately even on Chess.com light squares with outlined White pieces.
- * 3. Tracks legal moves including captures & castling while resisting yellow highlights and legal-move dots.
+ * Drift-free board state tracker powered by [DirectBoardReader]:
+ * - Directly recognizes all 64 squares (Empty + White/Black P, N, B, R, Q, K) on every stable frame.
+ * - Works from Move 1 AND Mid-Game without ever drifting out of sync.
+ * - Reconciles with legal chess moves when 1 ply occurs (preserving castling rights & en-passant),
+ *   and self-heals directly to the real screen position if multiple moves occurred or mid-game started.
+ * - Deduces whose turn it is from piece transitions + Chess.com/Lichess last-move highlights + check legality.
  */
-class BoardStateTracker {
+class BoardStateTracker(
+    private val directReader: DirectBoardReader = DirectBoardReader()
+) {
     var game: ChessGame? = null
         private set
     var isFlipped: Boolean = false
         private set
 
-    /**
-     * null = Auto-detect orientation; false = White at bottom; true = Black at bottom.
-     */
     private var forcedFlipped: Boolean? = null
-    private var baseline: Array<SquareSignature>? = null
-    private var previousFrame: Array<SquareSignature>? = null
-    private var stableCount = 0
+    private var orientationLocked: Boolean = false
+
+    private var committedLogical: Array<Piece?>? = null
+    private var lastObservedVisual: Array<Piece?>? = null
+    private var stableCount: Int = 0
 
     fun reset() {
         game = null
-        baseline = null
-        previousFrame = null
+        committedLogical = null
+        lastObservedVisual = null
         stableCount = 0
+        orientationLocked = false
     }
 
     fun setForcedOrientation(flipped: Boolean?) {
+        val changed = forcedFlipped != flipped
         forcedFlipped = flipped
         if (flipped != null && isFlipped != flipped) {
             isFlipped = flipped
-            // If we are still on move 1 before any moves are made, stay aligned cleanly
+            // Force immediate re-mapping on next frame if orientation changed
+            if (changed) {
+                committedLogical = null
+                game = null
+            }
         }
     }
 
     fun setOrientation(flipped: Boolean) {
-        forcedFlipped = flipped
-        isFlipped = flipped
+        setForcedOrientation(flipped)
     }
 
-    fun processFrame(frame: RgbFrame, bounds: BoardBounds): TrackerEvent {
-        val current = extractSignatures(frame, bounds)
+    fun processFrame(
+        frame: RgbFrame,
+        bounds: BoardBounds,
+        preferredPlayerSide: PieceColor? = null
+    ): TrackerEvent {
+        val read = directReader.readVisualBoard(frame, bounds)
+        val visual = read.visualPieces
 
-        // Frame stability check (debounce drag/animation frames using max per-square motion)
-        val prev = previousFrame
-        previousFrame = current
-        if (prev != null) {
-            val frameMotion = maxSquareDiff(prev, current)
-            if (frameMotion > 11f) {
-                stableCount = 1
-                return TrackerEvent.NoChange
-            }
+        // Must have a plausible board (both Kings visible and reasonable piece count)
+        if (!hasBothKings(visual) || read.pieceCount !in 2..32) {
+            return if (game == null) TrackerEvent.WaitingForStart else TrackerEvent.NoChange
+        }
+
+        // Check frame-to-frame piece stability to debounce drag/slide animations
+        val prevObs = lastObservedVisual
+        if (prevObs != null && boardsEqual(prevObs, visual)) {
             stableCount++
         } else {
+            lastObservedVisual = visual.copyOf()
             stableCount = 1
         }
 
-        // Check if board shows the standard starting position (initial activation + new game reset)
-        val startCheck = detectStartingPosition(current)
-        if (startCheck != null) {
-            val resolvedFlip = forcedFlipped ?: startCheck
-            val activeGame = game
-            val alreadyAtStart = activeGame != null &&
-                activeGame.fullMoveNumber == 1 &&
-                activeGame.sideToMove == PieceColor.WHITE &&
+        // Resolve board orientation (White at bottom -> false, Black at bottom -> true)
+        val resolvedFlip = resolveOrientation(visual, read.pieceCount)
+        val logical = mapVisualToLogical(visual, resolvedFlip)
+
+        // Immediate start on clean 32-piece standard opening position
+        if (isStandardStartBoard(logical)) {
+            val active = game
+            val alreadyAtStart = active != null &&
+                committedLogical != null &&
+                boardsEqual(committedLogical!!, logical) &&
+                active.sideToMove == PieceColor.WHITE &&
                 isFlipped == resolvedFlip
             if (!alreadyAtStart) {
-                val newGame = ChessGame.standardStart()
-                game = newGame
                 isFlipped = resolvedFlip
-                baseline = current
-                return TrackerEvent.GameStarted(newGame, isFlipped)
+                orientationLocked = true
+                val startGame = ChessGame.standardStart()
+                game = startGame
+                committedLogical = logical
+                return TrackerEvent.GameStarted(startGame, isFlipped)
             }
-        }
-
-        val currentGame = game ?: return TrackerEvent.WaitingForStart
-        val base = baseline ?: return TrackerEvent.WaitingForStart
-
-        // Require 2 consecutive stable frames before committing a move
-        if (stableCount < 2) return TrackerEvent.NoChange
-
-        // Keep orientation in sync if user explicitly forced White or Black
-        forcedFlipped?.let { isFlipped = it }
-
-        val deltas = FloatArray(64) { i -> current[i].diffFrom(base[i]) }
-        val maxDelta = deltas.maxOrNull() ?: 0f
-        if (maxDelta < MOVE_DELTA_THRESHOLD) {
             return TrackerEvent.NoChange
         }
 
-        // 1-ply legal move match (includes normal moves, captures, castling, en passant)
-        val best1Ply = findBestLegalMove(currentGame, base, current, deltas)
-        if (best1Ply != null) {
-            val nextGame = currentGame.applyMove(best1Ply)
-            game = nextGame
-            baseline = current
-            return TrackerEvent.MoveDetected(nextGame, best1Ply, isFlipped)
+        // Compare against currently committed logical board
+        val prevLogical = committedLogical
+        if (prevLogical != null && boardsEqual(prevLogical, logical)) {
+            return TrackerEvent.NoChange
         }
 
-        // 2-ply catch-up (e.g. fast premove or rapid response between scans)
-        val best2Ply = findBestTwoPlySequence(currentGame, current, deltas)
-        if (best2Ply != null) {
-            val afterFirst = currentGame.applyMove(best2Ply.first)
-            val afterSecond = afterFirst.applyMove(best2Ply.second)
-            game = afterSecond
-            baseline = current
-            return TrackerEvent.MoveDetected(afterSecond, best2Ply.second, isFlipped)
+        // Board differs from committed state! Wait for 2 identical stable frames (~150ms) before committing
+        // while notifying caller on frame 1 so stale arrows can be cleared immediately for a clean frame 2.
+        if (stableCount < 2) {
+            return TrackerEvent.BoardChanging
         }
 
-        return TrackerEvent.NoChange
+        isFlipped = resolvedFlip
+        orientationLocked = true
+
+        val prevGame = game
+        val (nextGame, matchedMove, isFreshStart) = buildSyncedGame(
+            logical = logical,
+            visualRead = read,
+            flipped = isFlipped,
+            prevGame = prevGame,
+            prevLogical = prevLogical,
+            preferredPlayerSide = preferredPlayerSide
+        )
+
+        game = nextGame
+        committedLogical = logical
+
+        return if (isFreshStart) {
+            TrackerEvent.GameStarted(nextGame, isFlipped)
+        } else {
+            TrackerEvent.MoveDetected(nextGame, matchedMove, isFlipped)
+        }
     }
 
-    /**
-     * Detects standard starting position: rows 0,1,6,7 occupied; rows 2,3,4,5 empty.
-     * Uses core 2x2 luminance + max luminance so White pieces on light squares are NEVER misclassified
-     * as dark due to their black outline.
-     */
-    internal fun detectStartingPosition(sigs: Array<SquareSignature>): Boolean? {
-        val occThreshold = computeDynamicOccupancyThreshold(sigs)
-        var filledMatch = 0
-        var emptyMatch = 0
-        var topScore = 0f
-        var topCount = 0
-        var bottomScore = 0f
-        var bottomCount = 0
-
-        for (r in 0..7) {
-            for (c in 0..7) {
-                val sig = sigs[r * 8 + c]
-                val isOccupied = sig.occupancy >= occThreshold && !sig.isLikelyEmptyWithDot()
-                if (r <= 1 || r >= 6) {
-                    if (isOccupied) {
-                        filledMatch++
-                        // Blend core interior brightness & peak brightness to separate White vs Black pieces
-                        val whiteness = sig.coreLuma * 0.65f + sig.maxLuma * 0.35f
-                        if (r <= 1) {
-                            topScore += whiteness
-                            topCount++
-                        } else {
-                            bottomScore += whiteness
-                            bottomCount++
-                        }
-                    }
-                } else {
-                    if (!isOccupied) emptyMatch++
-                }
+    private fun buildSyncedGame(
+        logical: Array<Piece?>,
+        visualRead: VisualBoardRead,
+        flipped: Boolean,
+        prevGame: ChessGame?,
+        prevLogical: Array<Piece?>?,
+        preferredPlayerSide: PieceColor?
+    ): Triple<ChessGame, ChessMove?, Boolean> {
+        // 1. If we had a previous game state, check if a single legal move reaches this exact board
+        if (prevGame != null) {
+            findMatchingLegalMove(prevGame, logical)?.let { (nextG, move) ->
+                return Triple(ensureLegalCheckSide(nextG), move, false)
+            }
+            // Also check if previous sideToMove estimate was inverted (e.g. after mid-game attach)
+            val flippedTurnPrev = prevGame.copy().also { it.sideToMove = prevGame.sideToMove.opposite() }
+            findMatchingLegalMove(flippedTurnPrev, logical)?.let { (nextG, move) ->
+                return Triple(ensureLegalCheckSide(nextG), move, false)
             }
         }
 
-        if (filledMatch < 28 || emptyMatch < 28 || topCount == 0 || bottomCount == 0) {
-            return null
-        }
+        // 2. Direct full-board reconstruction (handles mid-game start, fast 2-ply premoves, or self-healing!)
+        val highlightTurn = detectTurnFromHighlights(visualRead, flipped)
+        val diffTurn = if (prevLogical != null) detectTurnFromBoardDiff(prevLogical, logical) else null
 
-        forcedFlipped?.let { return it }
+        val defaultSide = preferredPlayerSide ?: if (flipped) PieceColor.BLACK else PieceColor.WHITE
+        val deducedSide = diffTurn
+            ?: highlightTurn
+            ?: prevGame?.sideToMove
+            ?: defaultSide
 
-        val topAvg = topScore / topCount
-        val bottomAvg = bottomScore / bottomCount
-        // White pieces are significantly brighter than Black pieces.
-        // If bottomAvg < topAvg -> Black is at the bottom -> flipped = true.
-        return bottomAvg < topAvg
+        val wKingHome = logical[7 * 8 + 4] == Piece(PieceColor.WHITE, PieceType.KING)
+        val bKingHome = logical[0 * 8 + 4] == Piece(PieceColor.BLACK, PieceType.KING)
+
+        val wck = wKingHome && logical[7 * 8 + 7] == Piece(PieceColor.WHITE, PieceType.ROOK) &&
+            (prevGame?.whiteCastleKing ?: true)
+        val wcq = wKingHome && logical[7 * 8 + 0] == Piece(PieceColor.WHITE, PieceType.ROOK) &&
+            (prevGame?.whiteCastleQueen ?: true)
+        val bck = bKingHome && logical[0 * 8 + 7] == Piece(PieceColor.BLACK, PieceType.ROOK) &&
+            (prevGame?.blackCastleKing ?: true)
+        val bcq = bKingHome && logical[0 * 8 + 0] == Piece(PieceColor.BLACK, PieceType.ROOK) &&
+            (prevGame?.blackCastleQueen ?: true)
+
+        val synced = ChessGame(
+            board = logical.copyOf(),
+            sideToMove = deducedSide,
+            whiteCastleKing = wck,
+            whiteCastleQueen = wcq,
+            blackCastleKing = bck,
+            blackCastleQueen = bcq,
+            enPassantTarget = null,
+            halfMoveClock = 0,
+            fullMoveNumber = (prevGame?.fullMoveNumber ?: 1) + 1
+        )
+
+        return Triple(ensureLegalCheckSide(synced), null, prevGame == null)
     }
 
-    private fun findBestLegalMove(
-        currentGame: ChessGame,
-        baseSigs: Array<SquareSignature>,
-        currentSigs: Array<SquareSignature>,
-        deltas: FloatArray
-    ): ChessMove? {
-        val legalMoves = currentGame.generateLegalMoves()
-        if (legalMoves.isEmpty()) return null
-
-        val occThreshold = computeDynamicOccupancyThreshold(currentSigs)
-        var bestMove: ChessMove? = null
-        var bestScore = Float.NEGATIVE_INFINITY
-        var secondBestScore = Float.NEGATIVE_INFINITY
-
-        val filteredMoves = legalMoves.filter { it.promotion == null || it.promotion == PieceType.QUEEN }
-
-        // Median delta across all 64 squares is immune to 2-4 yellow highlights or legal-move dots
-        val sortedDeltas = deltas.copyOf().also { it.sort() }
-        val medianNoise = sortedDeltas[32]
-
-        for (move in filteredMoves) {
-            val affected = currentGame.affectedSquares(move)
-            val affectedVisualIdx = affected.map { logicalToVisualIndex(it) }
-
-            var affectedDeltaSum = 0f
-            for (vi in affectedVisualIdx) {
-                affectedDeltaSum += deltas[vi]
-            }
-            val meanAffected = affectedDeltaSum / affectedVisualIdx.size
-
-            val fromVi = logicalToVisualIndex(move.from)
-            val toVi = logicalToVisualIndex(move.to)
-            val fromSig = currentSigs[fromVi]
-            val toSig = currentSigs[toVi]
-            val baseToSig = baseSigs[toVi]
-
-            val fromIsNowEmpty = fromSig.occupancy < occThreshold || fromSig.isLikelyEmptyWithDot()
-            val toIsNowOccupied = toSig.occupancy >= occThreshold * 0.78f && !toSig.isLikelyEmptyWithDot()
-
-            val isCapture = currentGame.getPiece(move.to) != null
-            val captureBonus = if (isCapture) {
-                val coreShift = abs(toSig.coreLuma - baseToSig.coreLuma)
-                val maxShift = abs(toSig.maxLuma - baseToSig.maxLuma)
-                val minShift = abs(toSig.minLuma - baseToSig.minLuma)
-                val changedStrong = maxOf(coreShift, maxShift, minShift) > 22f || deltas[toVi] > 16f
-                if (changedStrong) 18f else -10f
-            } else {
-                0f
-            }
-
-            // Quiet moves need the destination to newly become occupied; captures need color/shape change
-            val fromScore = if (fromIsNowEmpty) 16f else -22f
-            val toScore = if (toIsNowOccupied) {
-                if (isCapture) 8f else 14f
-            } else {
-                -18f
-            }
-
-            // Small bonus when castling moves both king and rook cleanly
-            val castlingBonus = if (move.isCastling && affectedVisualIdx.all { deltas[it] > 12f }) 12f else 0f
-
-            // Require actual visual motion on BOTH source and destination
-            val minEndpointDelta = minOf(deltas[fromVi], deltas[toVi])
-            val motionBonus = if (minEndpointDelta > 10f) 6f else -16f
-
-            val score = (meanAffected - medianNoise * 1.8f) + fromScore + toScore + captureBonus + castlingBonus + motionBonus
-            if (score > bestScore) {
-                secondBestScore = bestScore
-                bestScore = score
-                bestMove = move
-            } else if (score > secondBestScore) {
-                secondBestScore = score
+    private fun findMatchingLegalMove(baseGame: ChessGame, targetLogical: Array<Piece?>): Pair<ChessGame, ChessMove>? {
+        val legalMoves = baseGame.generateLegalMoves()
+        // First look for an exact 64/64 piece match (including exact promotion type)
+        for (move in legalMoves) {
+            val candidate = baseGame.applyMove(move)
+            if (matchesLogicalBoard(candidate, targetLogical, exactTypes = true)) {
+                return candidate to move
             }
         }
-
-        if (bestMove != null && bestScore > 22f && (bestScore - secondBestScore) > 2.0f) {
-            return bestMove
+        // Fallback: allow 64/64 color+occupancy match in case one piece silhouette had minor ambiguity
+        for (move in legalMoves) {
+            if (move.promotion != null && move.promotion != PieceType.QUEEN) continue
+            val candidate = baseGame.applyMove(move)
+            if (matchesLogicalBoard(candidate, targetLogical, exactTypes = false)) {
+                return candidate to move
+            }
         }
         return null
     }
 
-    private fun findBestTwoPlySequence(
-        currentGame: ChessGame,
-        currentSigs: Array<SquareSignature>,
-        deltas: FloatArray
-    ): Pair<ChessMove, ChessMove>? {
-        val changedCount = deltas.count { it > MOVE_DELTA_THRESHOLD * 0.85f }
-        if (changedCount < 3 || changedCount > 9) return null
-
-        val occThreshold = computeDynamicOccupancyThreshold(currentSigs)
-        val firstMoves = currentGame.generateLegalMoves()
-            .filter { it.promotion == null || it.promotion == PieceType.QUEEN }
-            .filter { deltas[logicalToVisualIndex(it.from)] > MOVE_DELTA_THRESHOLD * 0.55f }
-
-        var bestPair: Pair<ChessMove, ChessMove>? = null
-        var bestScore = Float.NEGATIVE_INFINITY
-
-        val sortedDeltas = deltas.copyOf().also { it.sort() }
-        val medianNoise = sortedDeltas[32]
-
-        for (m1 in firstMoves) {
-            val g1 = currentGame.applyMove(m1)
-            val secondMoves = g1.generateLegalMoves()
-                .filter { it.promotion == null || it.promotion == PieceType.QUEEN }
-                .filter { deltas[logicalToVisualIndex(it.from)] > MOVE_DELTA_THRESHOLD * 0.55f }
-
-            val aff1 = currentGame.affectedSquares(m1)
-            for (m2 in secondMoves) {
-                val affAll = (aff1 + g1.affectedSquares(m2)).map { logicalToVisualIndex(it) }.toSet()
-                var affSum = 0f
-                for (vi in affAll) affSum += deltas[vi]
-                val meanAff = affSum / affAll.size
-
-                val g2 = g1.applyMove(m2)
-                var occMatch = 0
-                for (r in 0..7) {
-                    for (c in 0..7) {
-                        val expectedOcc = g2.getPiece(r, c) != null
-                        val sig = currentSigs[logicalToVisualIndex(Square(r, c))]
-                        val actualOcc = sig.occupancy >= occThreshold && !sig.isLikelyEmptyWithDot()
-                        if (expectedOcc == actualOcc) occMatch++
-                    }
-                }
-                val score = (meanAff - medianNoise * 1.8f) + (occMatch - 56) * 3.5f
-                if (score > bestScore) {
-                    bestScore = score
-                    bestPair = m1 to m2
+    private fun matchesLogicalBoard(game: ChessGame, logical: Array<Piece?>, exactTypes: Boolean): Boolean {
+        var typeMismatches = 0
+        for (r in 0..7) {
+            for (c in 0..7) {
+                val gp = game.getPiece(r, c)
+                val lp = logical[r * 8 + c]
+                if (gp == null && lp == null) continue
+                if (gp == null || lp == null) return false
+                if (gp.color != lp.color) return false
+                if (gp.type != lp.type) {
+                    if (exactTypes) return false
+                    typeMismatches++
+                    if (typeMismatches > 1) return false
                 }
             }
         }
-
-        return if (bestPair != null && bestScore > 26f) bestPair else null
+        return true
     }
 
-    private fun logicalToVisualIndex(sq: Square): Int {
-        val vr = if (isFlipped) 7 - sq.row else sq.row
-        val vc = if (isFlipped) 7 - sq.col else sq.col
-        return vr * 8 + vc
-    }
-
-    internal fun extractSignatures(frame: RgbFrame, bounds: BoardBounds): Array<SquareSignature> {
-        val cell = bounds.cellSize
-        return Array(64) { idx ->
-            val vr = idx / 8
-            val vc = idx % 8
-            val x0 = bounds.left + vc * cell
-            val y0 = bounds.top + vr * cell
-
-            // Sample background color from top-left corner of cell (clear of pieces & center dots)
-            val bx = (x0 + cell * 0.13f).toInt().coerceIn(0, frame.width - 1)
-            val by = (y0 + cell * 0.13f).toInt().coerceIn(0, frame.height - 1)
-            val bgR = frame.r(bx, by).toFloat()
-            val bgG = frame.g(bx, by).toFloat()
-            val bgB = frame.b(bx, by).toFloat()
-            val bgLuma = bgR * 0.299f + bgG * 0.587f + bgB * 0.114f
-
-            val patch = FloatArray(16)
-            val dists = FloatArray(16)
-            var occupiedPixels = 0
-            var coreSum = 0f
-            var maxLuma = 0f
-            var minLuma = 255f
-
-            for (py in 0..3) {
-                val fy = (y0 + cell * (0.24f + py * 0.17f)).toInt().coerceIn(0, frame.height - 1)
-                for (px in 0..3) {
-                    val fx = (x0 + cell * (0.24f + px * 0.17f)).toInt().coerceIn(0, frame.width - 1)
-                    val r = frame.r(fx, fy).toFloat()
-                    val g = frame.g(fx, fy).toFloat()
-                    val b = frame.b(fx, fy).toFloat()
-                    val luma = r * 0.299f + g * 0.587f + b * 0.114f
-                    val idx16 = py * 4 + px
-                    patch[idx16] = luma
-
-                    if (luma > maxLuma) maxLuma = luma
-                    if (luma < minLuma) minLuma = luma
-                    if (py in 1..2 && px in 1..2) {
-                        coreSum += luma
-                    }
-
-                    val dist = RgbFrame.colorDist(r, g, b, bgR, bgG, bgB)
-                    dists[idx16] = dist
-                    if (dist > 18f) {
-                        occupiedPixels++
-                    }
-                }
-            }
-
-            dists.sort()
-            val occupancy = (dists[12] + dists[13] + dists[14] + dists[15]) / 4f
-            val coreLuma = coreSum / 4f
-
-            SquareSignature(
-                bgR = bgR,
-                bgG = bgG,
-                bgB = bgB,
-                bgLuma = bgLuma,
-                occupancy = occupancy,
-                occupiedPixels = occupiedPixels,
-                coreLuma = coreLuma,
-                maxLuma = maxLuma,
-                minLuma = minLuma,
-                patch = patch
-            )
+    /**
+     * Prevents illegal FENs where the side NOT to move is currently in check (which would mean
+     * that side actually HAS to move right now to escape check!).
+     */
+    private fun ensureLegalCheckSide(g: ChessGame): ChessGame {
+        val nonMover = g.sideToMove.opposite()
+        if (g.isKingInCheck(nonMover) && !g.isKingInCheck(g.sideToMove)) {
+            g.sideToMove = nonMover
         }
+        return g
     }
 
-    private fun computeDynamicOccupancyThreshold(sigs: Array<SquareSignature>): Float {
-        val sorted = sigs.map { it.occupancy }.sorted()
-        val low = sorted[10]
-        val high = sorted[48].coerceAtMost(45f)
-        return ((low + high) * 0.35f).coerceIn(7f, 18f)
-    }
+    private fun detectTurnFromBoardDiff(prev: Array<Piece?>, curr: Array<Piece?>): PieceColor? {
+        var whiteLeft = 0
+        var whiteEntered = 0
+        var blackLeft = 0
+        var blackEntered = 0
 
-    private fun maxSquareDiff(a: Array<SquareSignature>, b: Array<SquareSignature>): Float {
-        var maxDiff = 0f
         for (i in 0 until 64) {
-            val d = a[i].diffFrom(b[i])
-            if (d > maxDiff) maxDiff = d
+            val p = prev[i]
+            val c = curr[i]
+            if (p == c) continue
+            if (p?.color == PieceColor.WHITE && c?.color != PieceColor.WHITE) whiteLeft++
+            if (c?.color == PieceColor.WHITE && p?.color != PieceColor.WHITE) whiteEntered++
+            if (p?.color == PieceColor.BLACK && c?.color != PieceColor.BLACK) blackLeft++
+            if (c?.color == PieceColor.BLACK && p?.color != PieceColor.BLACK) blackEntered++
         }
-        return maxDiff
+
+        return when {
+            whiteLeft >= 1 && whiteEntered >= 1 && blackEntered == 0 -> PieceColor.BLACK
+            blackLeft >= 1 && blackEntered >= 1 && whiteEntered == 0 -> PieceColor.WHITE
+            else -> null
+        }
     }
 
-    companion object {
-        private const val MOVE_DELTA_THRESHOLD = 13f
+    /**
+     * Detects which side just moved on Chess.com / Lichess by finding highlighted squares
+     * (empty origin square -> occupied destination square matching that piece's move geometry).
+     */
+    internal fun detectTurnFromHighlights(read: VisualBoardRead, flipped: Boolean): PieceColor? {
+        val evenR = IntArray(32); val evenG = IntArray(32); val evenB = IntArray(32)
+        val oddR = IntArray(32); val oddG = IntArray(32); val oddB = IntArray(32)
+        var ei = 0; var oi = 0
+
+        for (vr in 0..7) {
+            for (vc in 0..7) {
+                val bg = read.bgColors[vr * 8 + vc]
+                if ((vr + vc) % 2 == 0) {
+                    evenR[ei] = bg[0]; evenG[ei] = bg[1]; evenB[ei] = bg[2]; ei++
+                } else {
+                    oddR[oi] = bg[0]; oddG[oi] = bg[1]; oddB[oi] = bg[2]; oi++
+                }
+            }
+        }
+        evenR.sort(); evenG.sort(); evenB.sort()
+        oddR.sort(); oddG.sort(); oddB.sort()
+        val medEven = intArrayOf(evenR[16], evenG[16], evenB[16])
+        val medOdd = intArrayOf(oddR[16], oddG[16], oddB[16])
+
+        val emptyHighlighted = ArrayList<Square>()
+        val occupiedHighlighted = ArrayList<Pair<Square, Piece>>()
+
+        for (vr in 0..7) {
+            for (vc in 0..7) {
+                val idx = vr * 8 + vc
+                val bg = read.bgColors[idx]
+                val ref = if ((vr + vc) % 2 == 0) medEven else medOdd
+                val diff = DirectBoardReader.maxChannelDiff(bg, ref)
+                if (diff > 28) {
+                    val lr = if (flipped) 7 - vr else vr
+                    val lc = if (flipped) 7 - vc else vc
+                    val sq = Square(lr, lc)
+                    val piece = read.visualPieces[idx]
+                    if (piece == null) {
+                        emptyHighlighted.add(sq)
+                    } else {
+                        occupiedHighlighted.add(sq to piece)
+                    }
+                }
+            }
+        }
+
+        if (emptyHighlighted.isEmpty() || occupiedHighlighted.isEmpty()) return null
+
+        // Match exact geometric piece vector from emptyHighlighted -> occupiedHighlighted
+        val matchingColors = HashSet<PieceColor>()
+        for (fromSq in emptyHighlighted) {
+            for ((toSq, piece) in occupiedHighlighted) {
+                if (canPieceReachGeometrically(piece, fromSq, toSq)) {
+                    matchingColors.add(piece.color)
+                }
+            }
+        }
+        if (matchingColors.size == 1) {
+            return matchingColors.first().opposite()
+        }
+
+        // Fallback if all occupied highlighted squares belong to the same color
+        val allOccColors = occupiedHighlighted.map { it.second.color }.toSet()
+        if (allOccColors.size == 1) {
+            return allOccColors.first().opposite()
+        }
+        return null
+    }
+
+    private fun canPieceReachGeometrically(piece: Piece, from: Square, to: Square): Boolean {
+        val dr = to.row - from.row
+        val dc = to.col - from.col
+        val adr = abs(dr)
+        val adc = abs(dc)
+        if (adr == 0 && adc == 0) return false
+
+        return when (piece.type) {
+            PieceType.KNIGHT -> (adr == 2 && adc == 1) || (adr == 1 && adc == 2)
+            PieceType.BISHOP -> adr == adc
+            PieceType.ROOK -> adr == 0 || adc == 0
+            PieceType.QUEEN -> adr == adc || adr == 0 || adc == 0
+            PieceType.KING -> (adr <= 1 && adc <= 1) || (adr == 0 && adc == 2)
+            PieceType.PAWN -> {
+                val forward = if (piece.color == PieceColor.WHITE) -1 else 1
+                (dc == 0 && (dr == forward || dr == 2 * forward)) || (adc == 1 && dr == forward)
+            }
+        }
+    }
+
+    private fun resolveOrientation(visual: Array<Piece?>, pieceCount: Int): Boolean {
+        forcedFlipped?.let { return it }
+        if (orientationLocked && pieceCount < 32) return isFlipped
+
+        var whiteRowSum = 0f
+        var whiteCount = 0
+        var blackRowSum = 0f
+        var blackCount = 0
+
+        for (vr in 0..7) {
+            for (vc in 0..7) {
+                val p = visual[vr * 8 + vc] ?: continue
+                // Weight Kings, Rooks, and Pawns more strongly for mid-game orientation inference
+                val weight = when (p.type) {
+                    PieceType.KING, PieceType.PAWN -> 2.0f
+                    else -> 1.0f
+                }
+                if (p.color == PieceColor.WHITE) {
+                    whiteRowSum += vr * weight
+                    whiteCount += weight.toInt()
+                } else {
+                    blackRowSum += vr * weight
+                    blackCount += weight.toInt()
+                }
+            }
+        }
+        if (whiteCount == 0 || blackCount == 0) return isFlipped
+        val whiteAvg = whiteRowSum / whiteCount
+        val blackAvg = blackRowSum / blackCount
+        // If White pieces sit closer to top (smaller vr) than Black pieces -> Black is at bottom (flipped = true)
+        return whiteAvg < blackAvg
+    }
+
+    private fun mapVisualToLogical(visual: Array<Piece?>, flipped: Boolean): Array<Piece?> {
+        val logical = arrayOfNulls<Piece>(64)
+        for (vr in 0..7) {
+            for (vc in 0..7) {
+                val lr = if (flipped) 7 - vr else vr
+                val lc = if (flipped) 7 - vc else vc
+                logical[lr * 8 + lc] = visual[vr * 8 + vc]
+            }
+        }
+        return logical
+    }
+
+    private fun hasBothKings(pieces: Array<Piece?>): Boolean {
+        var hasW = false
+        var hasB = false
+        for (p in pieces) {
+            if (p?.type == PieceType.KING) {
+                if (p.color == PieceColor.WHITE) hasW = true else hasB = true
+            }
+        }
+        return hasW && hasB
+    }
+
+    private fun isStandardStartBoard(logical: Array<Piece?>): Boolean {
+        val start = ChessGame.standardStart()
+        for (r in 0..7) {
+            for (c in 0..7) {
+                if (logical[r * 8 + c] != start.getPiece(r, c)) return false
+            }
+        }
+        return true
+    }
+
+    private fun boardsEqual(a: Array<Piece?>, b: Array<Piece?>): Boolean {
+        for (i in 0 until 64) {
+            if (a[i] != b[i]) return false
+        }
+        return true
+    }
+
+    /**
+     * Renders a compact 8x8 ASCII/Unicode diagram from the player's visual perspective
+     * for live verification inside the floating control panel.
+     */
+    fun renderVisualBoardPreview(): String {
+        val g = game ?: return "Belum ada papan terbaca"
+        val sb = StringBuilder()
+        for (vr in 0..7) {
+            val lr = if (isFlipped) 7 - vr else vr
+            val rankNum = 8 - lr
+            sb.append(rankNum).append(' ')
+            for (vc in 0..7) {
+                val lc = if (isFlipped) 7 - vc else vc
+                val p = g.getPiece(lr, lc)
+                val sym = when (p) {
+                    null -> "·"
+                    Piece(PieceColor.WHITE, PieceType.KING) -> "♔"
+                    Piece(PieceColor.WHITE, PieceType.QUEEN) -> "♕"
+                    Piece(PieceColor.WHITE, PieceType.ROOK) -> "♖"
+                    Piece(PieceColor.WHITE, PieceType.BISHOP) -> "♗"
+                    Piece(PieceColor.WHITE, PieceType.KNIGHT) -> "♘"
+                    Piece(PieceColor.WHITE, PieceType.PAWN) -> "♙"
+                    Piece(PieceColor.BLACK, PieceType.KING) -> "♚"
+                    Piece(PieceColor.BLACK, PieceType.QUEEN) -> "♛"
+                    Piece(PieceColor.BLACK, PieceType.ROOK) -> "♜"
+                    Piece(PieceColor.BLACK, PieceType.BISHOP) -> "♝"
+                    Piece(PieceColor.BLACK, PieceType.KNIGHT) -> "♞"
+                    Piece(PieceColor.BLACK, PieceType.PAWN) -> "♟"
+                    else -> "?"
+                }
+                sb.append(sym)
+                if (vc < 7) sb.append(' ')
+            }
+            if (vr < 7) sb.append('\n')
+        }
+        return sb.toString()
     }
 }

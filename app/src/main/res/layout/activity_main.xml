@@ -24,7 +24,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="v1.1.0 • Elo 100–3300 • Pilih Putih/Hitam • Respon Cepat"
+            android:text="v1.2.0 • Baca 64 Kotak Langsung • Elo 100–3300 • Anti-Ngawur"
             android:textColor="@color/text_secondary"
             android:textSize="13sp" />
 
@@ -411,7 +411,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="YANG BARU DI v1.1.0"
+                    android:text="YANG BARU DI v1.2.0"
                     android:textColor="@color/accent_amber"
                     android:textSize="11sp"
                     android:textStyle="bold" />
@@ -421,7 +421,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
                     android:lineSpacingExtra="4dp"
-                    android:text="• Slider Elo 100–3300 + tombol preset &amp; stepper (−100 / +100) langsung di panel mengambang.\n• Pilih warna Putih / Hitam / Auto — overlay otomatis berhenti saat giliran lawan dan tidak lagi membaca langkah lawan.\n• Panah langkah lama langsung hilang begitu bidak bergerak (tidak tertinggal lagi).\n• Deteksi langkah ~3× lebih responsif (160ms) dan anti terganggu titik langkah legal / sorotan kuning Chess.com.\n• Ketuk ikon ⚙ pada pil mengambang untuk membuka panel kontrol lengkap."
+                    android:text="• Direct 64-Square Piece Reader: membaca langsung semua 64 kotak &amp; jenis bidak (P, N, B, R, Q, K) setiap giliran — tidak pernah selisih/ngawur lagi dan langsung jalan walau dibuka di tengah permainan!\n• Anti Polusi Panah Sendiri: warna panah &amp; badge chroma-keyed + pembacaan frame bersih sehingga panah tidak pernah dikira bidak.\n• 1-Pixel Grid Snapper: presisi penguncian kotak papan ditingkatkan ke akurasi 1 piksel.\n• Live 8×8 Board Preview: ketuk ikon ⚙ di pil mengambang untuk melihat diagram papan yang sedang terbaca secara live."
                     android:textColor="@color/text_secondary"
                     android:textSize="12.5sp" />
             </LinearLayout>

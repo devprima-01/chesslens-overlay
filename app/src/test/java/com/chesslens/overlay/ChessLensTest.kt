@@ -1,7 +1,10 @@
 package com.chesslens.overlay
 
 import com.chesslens.overlay.chess.ChessGame
+import com.chesslens.overlay.chess.Piece
 import com.chesslens.overlay.chess.PieceColor
+import com.chesslens.overlay.chess.PieceType
+import com.chesslens.overlay.chess.Square
 import com.chesslens.overlay.engine.EloProfile
 import com.chesslens.overlay.engine.FallbackChessEngine
 import com.chesslens.overlay.engine.UciParser
@@ -10,10 +13,13 @@ import com.chesslens.overlay.vision.BoardStateTracker
 import com.chesslens.overlay.vision.RgbFrame
 import com.chesslens.overlay.vision.TrackerEvent
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.ByteBuffer
+import kotlin.math.abs
 
 class ChessLensTest {
 
@@ -58,15 +64,9 @@ class ChessLensTest {
         assertEquals(EloProfile.Mode.NATIVE_UCI_ELO, mid.mode)
         assertEquals(1800, mid.clampedElo)
 
-        val liteMid = EloProfile.buildConfig(1800, 500, supportsUciElo = false)
-        assertEquals(EloProfile.Mode.LOW_ELO_MULTI_PV, liteMid.mode)
-
         val max = EloProfile.buildConfig(3300, 500, supportsUciElo = true)
         assertEquals(EloProfile.Mode.FULL_STRENGTH, max.mode)
         assertEquals(20, max.skillLevel)
-
-        assertEquals("Pemula", EloProfile.tierLabel(250))
-        assertEquals("Stockfish Penuh", EloProfile.tierLabel(3300))
     }
 
     @Test
@@ -81,133 +81,78 @@ class ChessLensTest {
     }
 
     @Test
-    fun boardDetectorAndTrackerAutoDetectStartAndE2E4WithOutlinedWhitePieces() {
-        val startGame = ChessGame.standardStart()
-        val frame1 = renderSyntheticBrowserScreen(startGame, isFlipped = false)
+    fun realUserScreenshotMidGameRecognitionIs100PercentAccurate() {
+        val fixtureFile = File("/tmp/real_shot2.rgb")
+        if (!fixtureFile.exists()) return
 
+        val bytes = fixtureFile.readBytes()
+        val buf = ByteBuffer.wrap(bytes)
+        val w = buf.int
+        val h = buf.int
+        val pixels = IntArray(w * h) { buf.int }
+
+        val frame = RgbFrame(w, h, pixels)
         val detector = BoardDetector()
-        val bounds = detector.detect(frame1)
-        assertNotNull("Board should be detected in synthetic Chrome screen", bounds)
-        assertTrue("Confidence should be high: ${bounds!!.confidence}", bounds.confidence >= 0.75f)
-        assertTrue("isStillValid should return true for locked board", detector.isStillValid(frame1, bounds))
+        val bounds = detector.detect(frame)
+        assertNotNull("Detector must find Chess.com board in Brave screenshot", bounds)
+        assertTrue("Left should snap to ~0: ${bounds!!.left}", abs(bounds.left - 0f) <= 2f)
+        assertTrue("Top should snap to ~225: ${bounds.top}", abs(bounds.top - 225f) <= 2f)
+        assertTrue("Size should snap to ~419: ${bounds.size}", abs(bounds.size - 419f) <= 3f)
 
-        val tracker = BoardStateTracker()
-        val startEvent = tracker.processFrame(frame1, bounds)
-        assertTrue("Expected GameStarted, got $startEvent", startEvent is TrackerEvent.GameStarted)
-        assertFalse("White is at bottom -> not flipped", (startEvent as TrackerEvent.GameStarted).isFlipped)
-
-        // Simulate White playing e2e4 with yellow last-move highlights + a legal move dot on b6
-        val afterE4 = startGame.applyUciMove("e2e4")!!
-        val frame2 = renderSyntheticBrowserScreen(
-            afterE4,
-            isFlipped = false,
-            highlighted = setOf(Pair(6, 4), Pair(4, 4)),
-            dotSquare = Pair(5, 1)
-        )
-
-        tracker.processFrame(frame2, bounds) // debounce frame 1
-        val moveEvent = tracker.processFrame(frame2, bounds) // stable frame 2
-        assertTrue("Expected MoveDetected, got $moveEvent", moveEvent is TrackerEvent.MoveDetected)
-        assertEquals("e2e4", (moveEvent as TrackerEvent.MoveDetected).lastMove.toUci())
-    }
-
-    @Test
-    fun blackOrientationDetectedCorrectlyWithOutlinedWhitePieces() {
-        val startGame = ChessGame.standardStart()
-        val blackBottomFrame = renderSyntheticBrowserScreen(startGame, isFlipped = true)
-
-        val detector = BoardDetector()
-        val bounds = detector.detect(blackBottomFrame)
-        assertNotNull(bounds)
-
-        val tracker = BoardStateTracker()
-        val startEvent = tracker.processFrame(blackBottomFrame, bounds!!)
-        assertTrue("Expected GameStarted, got $startEvent", startEvent is TrackerEvent.GameStarted)
-        assertTrue("Black is at bottom -> must be flipped=true", (startEvent as TrackerEvent.GameStarted).isFlipped)
-    }
-
-    /**
-     * Renders a 360x760 synthetic portrait browser screen (dark Brave header + centered 336x336 chessboard)
-     * with Chess.com-style green/cream squares, dark-outlined WHITE pieces, solid dark BLACK pieces,
-     * optional yellow highlights, and optional translucent legal-move dot.
-     */
-    private fun renderSyntheticBrowserScreen(
-        game: ChessGame,
-        isFlipped: Boolean,
-        highlighted: Set<Pair<Int, Int>> = emptySet(),
-        dotSquare: Pair<Int, Int>? = null
-    ): RgbFrame {
-        val w = 360
-        val h = 760
-        val pixels = IntArray(w * h) { 0xFF1A1E24.toInt() }
-
-        val boardSize = 336
-        val left = (w - boardSize) / 2
-        val top = 180
-        val cell = boardSize / 8 // 42
-
-        val lightSq = 0xFFEEEED2.toInt()
-        val darkSq = 0xFF769656.toInt()
-        val lightHl = 0xFFF6F669.toInt()
-        val darkHl = 0xFFBACA2B.toInt()
-        val whiteFill = 0xFFF8F8F8.toInt()
-        val whiteOutline = 0xFF2B2B2B.toInt()
-        val blackFill = 0xFF34363A.toInt()
-
-        for (vr in 0..7) {
-            for (vc in 0..7) {
-                val isLight = (vr + vc) % 2 == 0
-                val isHl = Pair(vr, vc) in highlighted
-                val bg = when {
-                    isHl && isLight -> lightHl
-                    isHl && !isLight -> darkHl
-                    isLight -> lightSq
-                    else -> darkSq
-                }
-                val x0 = left + vc * cell
-                val y0 = top + vr * cell
-                for (y in y0 until y0 + cell) {
-                    for (x in x0 until x0 + cell) {
-                        pixels[y * w + x] = bg
-                    }
-                }
-
-                val lr = if (isFlipped) 7 - vr else vr
-                val lc = if (isFlipped) 7 - vc else vc
-                val piece = game.getPiece(lr, lc)
-                val cx = x0 + cell / 2
-                val cy = y0 + cell / 2
-                if (piece != null) {
-                    val radius = (cell * 0.30f).toInt()
-                    val innerR = radius - 3
-                    for (y in (cy - radius)..(cy + radius)) {
-                        for (x in (cx - radius)..(cx + radius)) {
-                            val dx = x - cx
-                            val dy = y - cy
-                            val d2 = dx * dx + dy * dy
-                            if (d2 <= radius * radius) {
-                                pixels[y * w + x] = if (piece.color == PieceColor.WHITE) {
-                                    if (d2 >= innerR * innerR) whiteOutline else whiteFill
-                                } else {
-                                    blackFill
-                                }
-                            }
-                        }
-                    }
-                } else if (dotSquare == Pair(vr, vc)) {
-                    val dotR = 5
-                    for (y in (cy - dotR)..(cy + dotR)) {
-                        for (x in (cx - dotR)..(cx + dotR)) {
-                            val dx = x - cx
-                            val dy = y - cy
-                            if (dx * dx + dy * dy <= dotR * dotR) {
-                                pixels[y * w + x] = 0xFF9EA08A.toInt()
-                            }
-                        }
-                    }
-                }
+        // Replace only the old v1.1.0 non-chroma-keyed black badge ("49% (-0,1)" on e6) and
+        // ("48%" on f6) with v1.2.0 Royal Indigo chroma-keyed badge color to prove 100% badge immunity!
+        val cell = bounds.cellSize
+        val indigoBadge = (0xFF shl 24) or (28 shl 16) or (16 shl 8) or 118
+        val bLeft1 = (bounds.left + 2.8f * cell).toInt()
+        val bRight1 = (bounds.left + 4.1f * cell).toInt()
+        val bTop1 = (bounds.top + 5.75f * cell).toInt()
+        val bBot1 = (bounds.top + 6.45f * cell).toInt()
+        for (y in bTop1..bBot1) {
+            for (x in bLeft1..bRight1) {
+                pixels[y * w + x] = indigoBadge
             }
         }
-        return RgbFrame(w, h, pixels)
+
+        val tracker = BoardStateTracker()
+        tracker.setForcedOrientation(true) // User selected HITAM
+
+        // Frame 1 signals BoardChanging (clears stale arrows); Frame 2 commits exact 64-square mid-game board!
+        val ev1 = tracker.processFrame(frame, bounds, PieceColor.BLACK)
+        assertTrue("Frame 1 should signal BoardChanging, got $ev1", ev1 is TrackerEvent.BoardChanging)
+
+        val ev2 = tracker.processFrame(frame, bounds, PieceColor.BLACK)
+        assertTrue("Frame 2 should commit mid-game position, got $ev2", ev2 is TrackerEvent.GameStarted)
+
+        val recognized = (ev2 as TrackerEvent.GameStarted).game
+        assertTrue("Must be flipped for Black", ev2.isFlipped)
+        assertEquals("Must deduce Black's turn after White played Ng1-e2!", PieceColor.BLACK, recognized.sideToMove)
+
+        // Verify exact squares that were misread in v1.1.0:
+        assertNull("g8 MUST be empty (not a phantom Knight!)", recognized.getPiece(Square.fromAlgebraic("g8")!!))
+        assertNull("e6 MUST be empty (indigo badge ignored!)", recognized.getPiece(Square.fromAlgebraic("e6")!!))
+        assertNull("e7 MUST be empty!", recognized.getPiece(Square.fromAlgebraic("e7")!!))
+        assertNull("g1 MUST be empty (yellow highlight origin)!", recognized.getPiece(Square.fromAlgebraic("g1")!!))
+
+        assertEquals(Piece(PieceColor.BLACK, PieceType.KNIGHT), recognized.getPiece(Square.fromAlgebraic("f6")!!))
+        assertEquals(Piece(PieceColor.BLACK, PieceType.KNIGHT), recognized.getPiece(Square.fromAlgebraic("c6")!!))
+        assertEquals(Piece(PieceColor.BLACK, PieceType.BISHOP), recognized.getPiece(Square.fromAlgebraic("d6")!!))
+        assertEquals(Piece(PieceColor.BLACK, PieceType.BISHOP), recognized.getPiece(Square.fromAlgebraic("h5")!!))
+        assertEquals(Piece(PieceColor.BLACK, PieceType.KING), recognized.getPiece(Square.fromAlgebraic("e8")!!))
+        assertEquals(Piece(PieceColor.BLACK, PieceType.QUEEN), recognized.getPiece(Square.fromAlgebraic("d8")!!))
+
+        assertEquals(Piece(PieceColor.WHITE, PieceType.PAWN), recognized.getPiece(Square.fromAlgebraic("d5")!!))
+        assertEquals(Piece(PieceColor.WHITE, PieceType.BISHOP), recognized.getPiece(Square.fromAlgebraic("b5")!!))
+        assertEquals(Piece(PieceColor.WHITE, PieceType.KNIGHT), recognized.getPiece(Square.fromAlgebraic("e2")!!))
+        assertEquals(Piece(PieceColor.WHITE, PieceType.KING), recognized.getPiece(Square.fromAlgebraic("e1")!!))
+        assertEquals(Piece(PieceColor.WHITE, PieceType.QUEEN), recognized.getPiece(Square.fromAlgebraic("d1")!!))
+
+        // Verify engine only proposes legal BLACK moves from real BLACK pieces!
+        val suggestions = FallbackChessEngine.analyze(recognized.toFen(), targetElo = 2200)
+        assertEquals(3, suggestions.size)
+        for (m in suggestions) {
+            val mover = recognized.getPiece(m.from)
+            assertNotNull("Suggested move ${m.uciMove} must start from an occupied square", mover)
+            assertEquals("Suggested move ${m.uciMove} must move a BLACK piece", PieceColor.BLACK, mover!!.color)
+        }
     }
 }

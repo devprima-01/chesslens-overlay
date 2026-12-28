@@ -11,17 +11,16 @@ import android.view.View
 import com.chesslens.overlay.chess.Square
 import com.chesslens.overlay.engine.MoveSuggestion
 import com.chesslens.overlay.vision.BoardBounds
-import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
 
 /**
- * Full-screen transparent, click-through View that draws:
- * - Corner lock brackets (green on your turn, muted gray while waiting for opponent)
- * - Subtle live evaluation bar along the left edge of the board
- * - Top 3 move arrows with crisp outlines & collision-free win% pill badges
+ * Full-screen transparent, click-through View that renders:
+ * - Outer corner lock brackets & horizontal Eval Bar OUTSIDE the 8x8 squares (zero pixel intrusion!)
+ * - 100% chroma-keyed arrows (#1 Emerald, #2 Cyan, #3 Neon Violet) + Royal-Indigo badges & Ice-Cyan text
+ *   so MediaProjection screen captures NEVER confuse overlay graphics with Black or White chess pieces.
  */
 class ArrowOverlayView(context: Context) : View(context) {
 
@@ -33,19 +32,21 @@ class ArrowOverlayView(context: Context) : View(context) {
 
     private val bracketPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 5f
+        strokeWidth = 4.5f
         strokeCap = Paint.Cap.ROUND
     }
 
+    // Chroma-keyed deep royal-indigo outline (b - g = 102 >= 48 -> ignored by DirectBoardReader!)
     private val outlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
-        color = Color.argb(185, 8, 12, 18)
+        color = Color.argb(215, 28, 16, 118)
     }
 
+    // Chroma-keyed deep royal-indigo badge fill (never mistaken for neutral dark-gray Black pieces!)
     private val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.argb(235, 14, 18, 26)
+        color = Color.argb(240, 28, 16, 118)
     }
 
     private val badgeBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -53,8 +54,9 @@ class ArrowOverlayView(context: Context) : View(context) {
         strokeWidth = 2.5f
     }
 
+    // Chroma-keyed crisp ice-cyan text (looks bright white-cyan to human eye, never mistaken for White pieces!)
     private val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
+        color = Color.rgb(175, 248, 255)
         textSize = 24f
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         textAlign = Paint.Align.CENTER
@@ -62,18 +64,18 @@ class ArrowOverlayView(context: Context) : View(context) {
 
     private val evalBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.argb(215, 24, 28, 36)
+        color = Color.argb(225, 28, 16, 118)
     }
 
     private val evalFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.argb(235, 242, 245, 250)
+        color = Color.rgb(0, 232, 126)
     }
 
     private val evalBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 2f
-        color = Color.argb(170, 0, 230, 118)
+        color = Color.rgb(0, 176, 255)
     }
 
     fun updateOverlay(
@@ -96,71 +98,72 @@ class ArrowOverlayView(context: Context) : View(context) {
         if (!arrowsVisible) return
         val bounds = boardBounds ?: return
 
-        drawCornerBrackets(canvas, bounds)
+        drawOuterCornerBrackets(canvas, bounds)
 
         val topMove = suggestions.firstOrNull()
         if (topMove != null) {
-            drawEvalBar(canvas, bounds, topMove)
+            drawOuterHorizontalEvalBar(canvas, bounds, topMove)
         }
 
         if (suggestions.isEmpty()) return
 
-        // Draw rank #3 first, then #2, then #1 on top so best move is always clearest
         val placedBadges = mutableListOf<RectF>()
         for (move in suggestions.sortedByDescending { it.rank }) {
             drawMoveArrow(canvas, bounds, move, placedBadges)
         }
     }
 
-    private fun drawCornerBrackets(canvas: Canvas, b: BoardBounds) {
+    private fun drawOuterCornerBrackets(canvas: Canvas, b: BoardBounds) {
         bracketPaint.color = if (isMyTurn) {
-            Color.argb(200, 0, 230, 118)
+            Color.rgb(0, 232, 126)
         } else {
-            Color.argb(120, 148, 163, 184)
+            Color.rgb(0, 176, 255)
         }
 
-        val len = (b.cellSize * 0.42f).coerceAtLeast(22f)
-        val l = b.left
-        val t = b.top
-        val r = b.right
-        val bt = b.bottom
+        val len = (b.cellSize * 0.38f).coerceAtLeast(20f)
+        // Place 2px outside board perimeter where possible so squares remain 100% clean
+        val l = (b.left - 2f).coerceAtLeast(1f)
+        val t = (b.top - 3f).coerceAtLeast(1f)
+        val r = (b.right + 2f).coerceAtMost(width - 1f)
+        val bt = (b.bottom + 3f).coerceAtMost(height - 1f)
 
-        // Top-left
         canvas.drawLine(l, t, l + len, t, bracketPaint)
         canvas.drawLine(l, t, l, t + len, bracketPaint)
-        // Top-right
+
         canvas.drawLine(r, t, r - len, t, bracketPaint)
         canvas.drawLine(r, t, r, t + len, bracketPaint)
-        // Bottom-left
+
         canvas.drawLine(l, bt, l + len, bt, bracketPaint)
         canvas.drawLine(l, bt, l, bt - len, bracketPaint)
-        // Bottom-right
+
         canvas.drawLine(r, bt, r - len, bt, bracketPaint)
         canvas.drawLine(r, bt, r, bt - len, bracketPaint)
     }
 
-    private fun drawEvalBar(canvas: Canvas, b: BoardBounds, topMove: MoveSuggestion) {
-        val barWidth = 10f
-        val barLeft = (b.left + 3f).coerceAtLeast(2f)
-        val barTop = b.top + 8f
-        val barBottom = b.bottom - 8f
-        val barH = barBottom - barTop
-        if (barH < 60f) return
+    /**
+     * Draws a sleek horizontal evaluation bar JUST ABOVE the board (never inside the 8x8 squares!).
+     */
+    private fun drawOuterHorizontalEvalBar(canvas: Canvas, b: BoardBounds, topMove: MoveSuggestion) {
+        val barH = 8f
+        val barTop = if (b.top >= 18f) b.top - 13f else (b.bottom + 6f)
+        val barLeft = b.left + 28f
+        val barRight = b.right - 28f
+        val barW = barRight - barLeft
+        if (barW < 80f) return
 
-        val bgRect = RectF(barLeft, barTop, barLeft + barWidth, barBottom)
-        canvas.drawRoundRect(bgRect, 5f, 5f, evalBgPaint)
+        val bgRect = RectF(barLeft, barTop, barRight, barTop + barH)
+        canvas.drawRoundRect(bgRect, 4f, 4f, evalBgPaint)
 
-        // Fill from bottom (player's side) based on winPercent (0..100)
         val fraction = (topMove.winPercent / 100f).coerceIn(0.05f, 0.95f)
-        val fillTop = barBottom - barH * fraction
-        val fillRect = RectF(barLeft, fillTop, barLeft + barWidth, barBottom)
+        val fillRight = barLeft + barW * fraction
+        val fillRect = RectF(barLeft, barTop, fillRight, barTop + barH)
         evalFillPaint.color = when {
-            topMove.winPercent >= 55 -> Color.argb(235, 0, 230, 118)
-            topMove.winPercent <= 42 -> Color.argb(235, 255, 82, 82)
-            else -> Color.argb(230, 241, 245, 249)
+            topMove.winPercent >= 54 -> Color.rgb(0, 232, 126)
+            topMove.winPercent <= 44 -> Color.rgb(210, 40, 255)
+            else -> Color.rgb(0, 176, 255)
         }
-        canvas.drawRoundRect(fillRect, 5f, 5f, evalFillPaint)
-        canvas.drawRoundRect(bgRect, 5f, 5f, evalBorderPaint)
+        canvas.drawRoundRect(fillRect, 4f, 4f, evalFillPaint)
+        canvas.drawRoundRect(bgRect, 4f, 4f, evalBorderPaint)
     }
 
     private fun drawMoveArrow(
@@ -177,40 +180,38 @@ class ArrowOverlayView(context: Context) : View(context) {
         val dist = hypot(dx, dy)
         if (dist < 1f) return
 
-        val (color, strokeRatio, alpha) = when (move.rank) {
-            1 -> Triple(Color.rgb(0, 230, 118), 0.16f, 235)     // Emerald Green (#1 Best)
-            2 -> Triple(Color.rgb(41, 182, 246), 0.125f, 205)   // Sky Blue (#2)
-            else -> Triple(Color.rgb(255, 183, 77), 0.105f, 190) // Amber (#3)
+        // Strictly high-chroma palette: #1 Neon Emerald, #2 Electric Cyan, #3 Neon Violet
+        val (color, strokeRatio) = when (move.rank) {
+            1 -> Color.rgb(0, 232, 126) to 0.155f
+            2 -> Color.rgb(0, 176, 255) to 0.12f
+            else -> Color.rgb(210, 40, 255) to 0.105f
         }
 
-        val strokeWidth = (b.cellSize * strokeRatio).coerceIn(8f, 22f)
-        val headLength = strokeWidth * 2.25f
-        val headWidth = strokeWidth * 1.95f
+        val strokeWidth = (b.cellSize * strokeRatio).coerceIn(8f, 21f)
+        val headLength = strokeWidth * 2.2f
+        val headWidth = strokeWidth * 1.9f
 
         val ux = dx / dist
         val uy = dy / dist
 
-        val startX = fx + ux * (b.cellSize * 0.14f)
-        val startY = fy + uy * (b.cellSize * 0.14f)
+        val startX = fx + ux * (b.cellSize * 0.15f)
+        val startY = fy + uy * (b.cellSize * 0.15f)
         val tipX = tx - ux * (b.cellSize * 0.08f)
         val tipY = ty - uy * (b.cellSize * 0.08f)
         val shaftEndX = tipX - ux * (headLength * 0.72f)
         val shaftEndY = tipY - uy * (headLength * 0.72f)
 
-        // Subtle dark outline so arrow pops over both light and dark squares
-        outlinePaint.strokeWidth = strokeWidth + 5f
+        outlinePaint.strokeWidth = strokeWidth + 4f
         canvas.drawLine(startX, startY, shaftEndX, shaftEndY, outlinePaint)
 
         val shaftPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             this.color = color
-            this.alpha = alpha
             style = Paint.Style.STROKE
             this.strokeWidth = strokeWidth
             strokeCap = Paint.Cap.ROUND
         }
         val headPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             this.color = color
-            this.alpha = (alpha + 20).coerceAtMost(255)
             style = Paint.Style.FILL
         }
 
@@ -230,21 +231,19 @@ class ArrowOverlayView(context: Context) : View(context) {
         }
         canvas.drawPath(headPath, headPaint)
 
-        // Win% + Eval pill badge (only #1 shows eval label for compactness, others show win%)
         val badgeText = if (move.rank == 1) "${move.winPercent}% (${move.evalLabel})" else "${move.winPercent}%"
-        badgeTextPaint.textSize = (b.cellSize * 0.21f).coerceIn(18f, 30f)
+        badgeTextPaint.textSize = (b.cellSize * 0.20f).coerceIn(17f, 28f)
         val textW = badgeTextPaint.measureText(badgeText)
-        val padH = 10f
-        val padV = 5f
+        val padH = 9f
+        val padV = 4.5f
         val fm = badgeTextPaint.fontMetrics
         val textH = fm.descent - fm.ascent
 
         val halfW = textW / 2f + padH
         val halfH = textH / 2f + padV
 
-        // Avoid overlapping previously placed badges
-        val badgeCx = tx.coerceIn(b.left + halfW + 12f, b.right - halfW - 6f)
-        var badgeCy = (ty - b.cellSize * 0.34f).coerceIn(b.top + halfH + 4f, b.bottom - halfH - 4f)
+        val badgeCx = tx.coerceIn(b.left + halfW + 6f, b.right - halfW - 6f)
+        var badgeCy = (ty - b.cellSize * 0.35f).coerceIn(b.top + halfH + 4f, b.bottom - halfH - 4f)
         var rect = RectF(badgeCx - halfW, badgeCy - halfH, badgeCx + halfW, badgeCy + halfH)
 
         var shifts = 0
@@ -260,13 +259,10 @@ class ArrowOverlayView(context: Context) : View(context) {
         placedBadges.add(rect)
 
         badgeBorderPaint.color = color
-        canvas.drawRoundRect(rect, 12f, 12f, badgeBgPaint)
-        canvas.drawRoundRect(rect, 12f, 12f, badgeBorderPaint)
+        canvas.drawRoundRect(rect, 11f, 11f, badgeBgPaint)
+        canvas.drawRoundRect(rect, 11f, 11f, badgeBorderPaint)
         val textY = badgeCy - (fm.ascent + fm.descent) / 2f
         canvas.drawText(badgeText, badgeCx, textY, badgeTextPaint)
-
-        // Subtle rank dot on #1 target corner when moves share visual proximity
-        if (abs(dx) < b.cellSize * 0.5f && abs(dy) < b.cellSize * 0.5f) return
     }
 
     private fun squareCenter(b: BoardBounds, sq: Square): Pair<Float, Float> {
