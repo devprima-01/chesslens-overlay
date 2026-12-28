@@ -3,6 +3,7 @@ package com.chesslens.overlay.overlay
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
 import android.view.Gravity
@@ -11,11 +12,15 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.chesslens.overlay.engine.EloProfile
+import com.chesslens.overlay.service.PlayerSideMode
 import kotlin.math.abs
 
 /**
- * Compact draggable floating control pill that sits above Chrome/Brave so the user can
- * see live status, trigger 1-tap scan, switch Auto/Manual mode, flip orientation, hide arrows, or stop.
+ * Collapsible, draggable floating control overlay:
+ * - Collapsed pill: live status dot + move/turn label + color chip + settings toggle + rescan + eye + close
+ * - Expanded panel: dark translucent floating window with Player Color selector (AUTO/PUTIH/HITAM),
+ *   Elo 100..3300 -/+ stepper, quick Elo presets (400..MAX), scan mode toggle, and engine status.
  */
 @SuppressLint("ViewConstructor")
 class FloatingControlView(
@@ -24,62 +29,247 @@ class FloatingControlView(
     private val layoutParams: WindowManager.LayoutParams,
     private val onScanClick: () -> Unit,
     private val onToggleAutoClick: () -> Unit,
-    private val onFlipClick: () -> Unit,
+    private val onSideSelected: (PlayerSideMode) -> Unit,
+    private val onEloChanged: (Int) -> Unit,
     private val onToggleVisibleClick: () -> Unit,
     private val onCloseClick: () -> Unit
 ) : LinearLayout(context) {
 
+    private var expanded = false
+    private var currentSide = PlayerSideMode.AUTO
+    private var currentElo = EloProfile.DEFAULT_ELO
+
+    private val pillRow: LinearLayout
+    private val expandedPanel: LinearLayout
+
+    // Pill widgets
     private val statusDot: View
     private val statusText: TextView
-    private val modeBtn: TextView
+    private val sideChipPill: TextView
     private val visBtn: TextView
 
-    init {
-        orientation = HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        val padH = dp(10)
-        val padV = dp(7)
-        setPadding(padH, padV, padH, padV)
+    // Expanded panel widgets
+    private val panelTitle: TextView
+    private val eloValueText: TextView
+    private val modeToggleChip: TextView
+    private val engineFooterText: TextView
+    private val sideButtons = mutableMapOf<PlayerSideMode, TextView>()
+    private val presetButtons = mutableMapOf<Int, TextView>()
 
-        background = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(24).toFloat()
-            setColor(Color.argb(235, 18, 22, 30))
-            setStroke(dp(1), Color.argb(140, 0, 230, 118))
+    init {
+        orientation = VERTICAL
+        elevation = dp(10).toFloat()
+
+        // ===== 1. Compact Collapsed Pill =====
+        pillRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(6), dp(8), dp(6))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(24).toFloat()
+                setColor(Color.argb(238, 16, 20, 28))
+                setStroke(dp(1), Color.argb(150, 0, 230, 118))
+            }
         }
-        elevation = dp(8).toFloat()
 
         statusDot = View(context).apply {
             layoutParams = LayoutParams(dp(9), dp(9)).apply { marginEnd = dp(6) }
             background = makeDot(Color.rgb(255, 193, 7))
         }
-        addView(statusDot)
+        pillRow.addView(statusDot)
 
         statusText = TextView(context).apply {
             text = "Memantau..."
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(0, 0, dp(8), 0)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            maxLines = 1
+            setPadding(0, 0, dp(6), 0)
         }
-        addView(statusText)
+        pillRow.addView(statusText)
 
-        addView(makeActionChip("⟳", Color.rgb(0, 230, 118)) { onScanClick() })
+        sideChipPill = makeChip("AUTO", Color.rgb(41, 182, 246)) {
+            onSideSelected(currentSide.next())
+        }
+        pillRow.addView(sideChipPill)
 
-        modeBtn = makeActionChip("AUTO", Color.rgb(41, 182, 246)) { onToggleAutoClick() }
-        addView(modeBtn)
+        pillRow.addView(makeChip("⚙", Color.rgb(226, 232, 240)) {
+            setExpanded(true)
+        })
 
-        addView(makeActionChip("⇅", Color.rgb(200, 210, 225)) { onFlipClick() })
+        pillRow.addView(makeChip("⟳", Color.rgb(0, 230, 118)) {
+            onScanClick()
+        })
 
-        visBtn = makeActionChip("👁", Color.rgb(200, 210, 225)) { onToggleVisibleClick() }
-        addView(visBtn)
+        visBtn = makeChip("👁", Color.rgb(200, 210, 225)) {
+            onToggleVisibleClick()
+        }
+        pillRow.addView(visBtn)
 
-        addView(makeActionChip("✕", Color.rgb(255, 82, 82)) { onCloseClick() })
+        pillRow.addView(makeChip("✕", Color.rgb(255, 82, 82)) {
+            onCloseClick()
+        })
 
-        enableDragging()
+        addView(pillRow)
+
+        // ===== 2. Expanded Dark Translucent Control Panel =====
+        expandedPanel = LinearLayout(context).apply {
+            orientation = VERTICAL
+            visibility = GONE
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LayoutParams(dp(278), LayoutParams.WRAP_CONTENT)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(18).toFloat()
+                setColor(Color.argb(240, 14, 18, 26))
+                setStroke(dp(1), Color.argb(140, 0, 230, 118))
+            }
+        }
+
+        // Header
+        val header = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(8))
+        }
+        panelTitle = TextView(context).apply {
+            text = "♟ ChessLens"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+        }
+        header.addView(panelTitle)
+        header.addView(makeChip("−", Color.rgb(203, 213, 225)) { setExpanded(false) })
+        header.addView(makeChip("✕", Color.rgb(255, 82, 82)) { onCloseClick() })
+        expandedPanel.addView(header)
+
+        // Section: Warna Pemain
+        expandedPanel.addView(makeSectionLabel("WARNA PEMAIN"))
+        val sideRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(4)
+                bottomMargin = dp(10)
+            }
+        }
+        for (mode in listOf(PlayerSideMode.AUTO, PlayerSideMode.WHITE, PlayerSideMode.BLACK)) {
+            val btn = makeSegmentButton(mode.displayLabel) {
+                onSideSelected(mode)
+            }
+            sideButtons[mode] = btn
+            sideRow.addView(btn)
+        }
+        expandedPanel.addView(sideRow)
+
+        // Section: Elo Stepper (- / +)
+        expandedPanel.addView(makeSectionLabel("KEKUATAN ENGINE (ELO 100 – 3300)"))
+        val stepperRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(4)
+                bottomMargin = dp(6)
+            }
+        }
+        stepperRow.addView(makeStepperButton("−100") {
+            onEloChanged(EloProfile.clamp(currentElo - 100))
+        })
+        eloValueText = TextView(context).apply {
+            text = "$currentElo • ${EloProfile.tierLabel(currentElo)}"
+            setTextColor(Color.rgb(0, 230, 118))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+        }
+        stepperRow.addView(eloValueText)
+        stepperRow.addView(makeStepperButton("+100") {
+            onEloChanged(EloProfile.clamp(currentElo + 100))
+        })
+        expandedPanel.addView(stepperRow)
+
+        // Preset row 1
+        val presetRow1 = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(4)
+            }
+        }
+        for ((elo, label) in listOf(200 to "200", 600 to "600", 1000 to "1000", 1400 to "1400")) {
+            val btn = makePresetButton(label) { onEloChanged(elo) }
+            presetButtons[elo] = btn
+            presetRow1.addView(btn)
+        }
+        expandedPanel.addView(presetRow1)
+
+        // Preset row 2
+        val presetRow2 = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(10)
+            }
+        }
+        for ((elo, label) in listOf(1800 to "1800", 2200 to "2200", 2600 to "2600", 3300 to "MAX")) {
+            val btn = makePresetButton(label) { onEloChanged(elo) }
+            presetButtons[elo] = btn
+            presetRow2.addView(btn)
+        }
+        expandedPanel.addView(presetRow2)
+
+        // Action row
+        val actionRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(6)
+            }
+        }
+        modeToggleChip = makeSegmentButton("AUTO") { onToggleAutoClick() }
+        actionRow.addView(modeToggleChip)
+        actionRow.addView(makeSegmentButton("⟳ Pindai") { onScanClick() })
+        actionRow.addView(makeSegmentButton("👁 Panah") { onToggleVisibleClick() })
+        expandedPanel.addView(actionRow)
+
+        engineFooterText = TextView(context).apply {
+            text = "Stockfish • Siap"
+            setTextColor(Color.rgb(148, 163, 184))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(2), 0, 0)
+        }
+        expandedPanel.addView(engineFooterText)
+
+        addView(expandedPanel)
+
+        enableDragging(pillRow)
+        enableDragging(header)
+        refreshHighlightStates()
     }
 
-    fun updateStatus(label: String, boardLocked: Boolean, autoMode: Boolean, visible: Boolean) {
+    private fun setExpanded(open: Boolean) {
+        expanded = open
+        pillRow.visibility = if (open) GONE else VISIBLE
+        expandedPanel.visibility = if (open) VISIBLE else GONE
+        try {
+            windowManager.updateViewLayout(this, layoutParams)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun updateState(
+        label: String,
+        boardLocked: Boolean,
+        autoMode: Boolean,
+        visible: Boolean,
+        sideMode: PlayerSideMode,
+        elo: Int,
+        engineName: String
+    ) {
         post {
+            currentSide = sideMode
+            currentElo = EloProfile.clamp(elo)
+
             statusText.text = label
             statusDot.background = makeDot(
                 when {
@@ -88,26 +278,130 @@ class FloatingControlView(
                     else -> Color.rgb(255, 193, 7)
                 }
             )
-            modeBtn.text = if (autoMode) "AUTO" else "1-TAP"
-            modeBtn.setTextColor(if (autoMode) Color.rgb(41, 182, 246) else Color.rgb(255, 183, 77))
-            visBtn.alpha = if (visible) 1f else 0.45f
+            sideChipPill.text = when (sideMode) {
+                PlayerSideMode.WHITE -> "PUTIH"
+                PlayerSideMode.BLACK -> "HITAM"
+                PlayerSideMode.AUTO -> "AUTO"
+            }
+            sideChipPill.setTextColor(
+                when (sideMode) {
+                    PlayerSideMode.WHITE -> Color.rgb(248, 250, 252)
+                    PlayerSideMode.BLACK -> Color.rgb(255, 183, 77)
+                    PlayerSideMode.AUTO -> Color.rgb(41, 182, 246)
+                }
+            )
+            visBtn.alpha = if (visible) 1f else 0.4f
+
+            panelTitle.text = "♟ ChessLens • $currentElo"
+            eloValueText.text = "$currentElo • ${EloProfile.tierLabel(currentElo)}"
+            modeToggleChip.text = if (autoMode) "Scan: AUTO" else "Scan: 1-TAP"
+            modeToggleChip.setTextColor(if (autoMode) Color.rgb(41, 182, 246) else Color.rgb(255, 183, 77))
+            engineFooterText.text = "$engineName • $label"
+
+            refreshHighlightStates()
         }
     }
 
-    private fun makeActionChip(label: String, textColor: Int, onClick: () -> Unit): TextView {
+    private fun refreshHighlightStates() {
+        for ((mode, btn) in sideButtons) {
+            val active = mode == currentSide
+            btn.setTextColor(if (active) Color.rgb(11, 15, 23) else Color.rgb(203, 213, 225))
+            btn.background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(10).toFloat()
+                setColor(if (active) Color.rgb(0, 230, 118) else Color.argb(40, 255, 255, 255))
+            }
+        }
+        for ((presetElo, btn) in presetButtons) {
+            val active = abs(currentElo - presetElo) <= 25
+            btn.setTextColor(if (active) Color.rgb(11, 15, 23) else Color.rgb(226, 232, 240))
+            btn.background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(8).toFloat()
+                setColor(if (active) Color.rgb(41, 182, 246) else Color.argb(38, 255, 255, 255))
+            }
+        }
+    }
+
+    private fun makeSectionLabel(text: String): TextView = TextView(context).apply {
+        this.text = text
+        setTextColor(Color.rgb(148, 163, 184))
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+
+    private fun makeChip(label: String, textColor: Int, onClick: () -> Unit): TextView {
         return TextView(context).apply {
             text = label
             setTextColor(textColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             gravity = Gravity.CENTER
-            setPadding(dp(8), dp(4), dp(8), dp(4))
+            setPadding(dp(7), dp(4), dp(7), dp(4))
             layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                marginStart = dp(4)
+                marginStart = dp(3)
             }
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(12).toFloat()
-                setColor(Color.argb(45, 255, 255, 255))
+                cornerRadius = dp(11).toFloat()
+                setColor(Color.argb(48, 255, 255, 255))
+            }
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun makeSegmentButton(label: String, onClick: () -> Unit): TextView {
+        return TextView(context).apply {
+            text = label
+            setTextColor(Color.rgb(226, 232, 240))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(dp(4), dp(7), dp(4), dp(7))
+            layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(4)
+            }
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(10).toFloat()
+                setColor(Color.argb(40, 255, 255, 255))
+            }
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun makeStepperButton(label: String, onClick: () -> Unit): TextView {
+        return TextView(context).apply {
+            text = label
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(10).toFloat()
+                setColor(Color.argb(65, 255, 255, 255))
+            }
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun makePresetButton(label: String, onClick: () -> Unit): TextView {
+        return TextView(context).apply {
+            text = label
+            setTextColor(Color.rgb(226, 232, 240))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(dp(2), dp(6), dp(2), dp(6))
+            layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(4)
+            }
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(8).toFloat()
+                setColor(Color.argb(38, 255, 255, 255))
             }
             setOnClickListener { onClick() }
         }
@@ -119,14 +413,14 @@ class FloatingControlView(
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    private fun enableDragging() {
+    private fun enableDragging(handle: View) {
         var initialX = 0
         var initialY = 0
         var initialTouchX = 0f
         var initialTouchY = 0f
         var dragging = false
 
-        setOnTouchListener { _, event ->
+        handle.setOnTouchListener { _, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     initialX = layoutParams.x

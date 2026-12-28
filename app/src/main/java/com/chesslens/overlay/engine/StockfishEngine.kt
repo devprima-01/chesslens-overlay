@@ -15,8 +15,10 @@ import java.io.BufferedWriter
 import java.io.File
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.exp
 import kotlin.math.roundToInt
+import kotlin.random.Random
 
 data class MoveSuggestion(
     val rank: Int, // 1 = best, 2 = second, 3 = third
@@ -25,8 +27,172 @@ data class MoveSuggestion(
     val to: Square,
     val winPercent: Int, // 0..100 for side to move
     val evalLabel: String, // e.g. "+1.4", "M3"
-    val depth: Int
+    val depth: Int,
+    val scoreCp: Int = 0
 )
+
+/**
+ * Pure-Kotlin Elo configuration and calibrated move selection for the full 100..3300 range.
+ * Stockfish's native UCI_Elo only supports ~1320..3190, so Elo < 1320 uses MultiPV candidate
+ * sampling with a calibrated centipawn-loss softmax, while 3200..3300 runs full strength.
+ */
+object EloProfile {
+    const val MIN_ELO = 100
+    const val MAX_ELO = 3300
+    const val DEFAULT_ELO = 1800
+
+    enum class Mode {
+        LOW_ELO_MULTI_PV,   // 100..1319 (or fallback when engine lacks UCI_Elo)
+        NATIVE_UCI_ELO,     // 1320..3190 on Stockfish 12+
+        FULL_STRENGTH       // 3200..3300
+    }
+
+    data class Config(
+        val clampedElo: Int,
+        val mode: Mode,
+        val skillLevel: Int,
+        val multiPv: Int,
+        val maxDepth: Int?,
+        val recommendedMoveTimeMs: Int
+    )
+
+    fun clamp(elo: Int): Int = elo.coerceIn(MIN_ELO, MAX_ELO)
+
+    fun tierLabel(elo: Int): String = when (clamp(elo)) {
+        in 100..599 -> "Pemula"
+        in 600..1099 -> "Casual"
+        in 1100..1499 -> "Menengah"
+        in 1500..1999 -> "Klub"
+        in 2000..2399 -> "Master"
+        in 2400..2799 -> "Grandmaster"
+        in 2800..3190 -> "Super GM"
+        else -> "Stockfish Penuh"
+    }
+
+    fun buildConfig(
+        rawElo: Int,
+        baseMoveTimeMs: Int,
+        supportsUciElo: Boolean,
+        nativeMinElo: Int = 1320,
+        nativeMaxElo: Int = 3190
+    ): Config {
+        val elo = clamp(rawElo)
+        return when {
+            elo >= 3200 -> Config(
+                clampedElo = elo,
+                mode = Mode.FULL_STRENGTH,
+                skillLevel = 20,
+                multiPv = 3,
+                maxDepth = null,
+                recommendedMoveTimeMs = baseMoveTimeMs.coerceAtLeast(350)
+            )
+            supportsUciElo && elo in nativeMinElo..nativeMaxElo -> Config(
+                clampedElo = elo,
+                mode = Mode.NATIVE_UCI_ELO,
+                skillLevel = 20,
+                multiPv = 3,
+                maxDepth = null,
+                recommendedMoveTimeMs = baseMoveTimeMs.coerceIn(220, 1200)
+            )
+            else -> {
+                // Smoothly scale depth and MultiPV pool for Elo 100..1319 (or Stockfish 11 Lite)
+                val normalized = ((elo - MIN_ELO).toFloat() / (3190 - MIN_ELO)).coerceIn(0f, 1f)
+                val skill = (normalized * 20f).roundToInt().coerceIn(0, 20)
+                val multiPv = when {
+                    elo < 500 -> 10
+                    elo < 1000 -> 8
+                    elo < 1400 -> 6
+                    else -> 3
+                }
+                val maxDepth = when {
+                    elo < 400 -> 2
+                    elo < 800 -> 3
+                    elo < 1200 -> 4
+                    elo < 1600 -> 6
+                    elo < 2200 -> 9
+                    else -> null
+                }
+                val timeMs = when {
+                    elo < 800 -> 220
+                    elo < 1400 -> 320
+                    else -> baseMoveTimeMs.coerceIn(250, 1200)
+                }
+                Config(
+                    clampedElo = elo,
+                    mode = Mode.LOW_ELO_MULTI_PV,
+                    skillLevel = skill,
+                    multiPv = multiPv,
+                    maxDepth = maxDepth,
+                    recommendedMoveTimeMs = timeMs
+                )
+            }
+        }
+    }
+
+    /**
+     * Selects 3 human-appropriate candidate moves from a MultiPV pool for the target Elo.
+     * Seeded deterministically by FEN + Elo so arrows don't jitter wildly between identical scans.
+     */
+    fun selectMovesForElo(
+        candidates: List<MoveSuggestion>,
+        targetElo: Int,
+        fenSeed: String
+    ): List<MoveSuggestion> {
+        if (candidates.size <= 3 || targetElo >= 1600) {
+            return candidates.sortedBy { it.rank }.take(3).mapIndexed { idx, m ->
+                m.copy(rank = idx + 1)
+            }
+        }
+
+        val sorted = candidates.distinctBy { it.uciMove }.sortedByDescending { it.scoreCp }
+        val bestScore = sorted.first().scoreCp
+
+        // Target expected centipawn loss per Elo tier
+        val temperatureCp = when {
+            targetElo < 300 -> 320.0
+            targetElo < 600 -> 210.0
+            targetElo < 900 -> 130.0
+            targetElo < 1200 -> 75.0
+            targetElo < 1400 -> 42.0
+            else -> 22.0
+        }
+
+        // At very low Elo, occasionally drop the #1 move so recommendations feel realistic
+        val targetBestDrop = when {
+            targetElo < 300 -> 160
+            targetElo < 600 -> 90
+            targetElo < 900 -> 45
+            else -> 0
+        }
+
+        val rng = Random((fenSeed + "#" + (targetElo / 50)).hashCode())
+        val remaining = sorted.toMutableList()
+        val picked = ArrayList<MoveSuggestion>(3)
+
+        repeat(minOf(3, remaining.size)) { pickIdx ->
+            val weights = DoubleArray(remaining.size) { i ->
+                val cpLoss = (bestScore - remaining[i].scoreCp).coerceAtLeast(0)
+                val targetLoss = if (pickIdx == 0) targetBestDrop else targetBestDrop / 2
+                val delta = kotlin.math.abs(cpLoss - targetLoss)
+                exp(-delta / temperatureCp)
+            }
+            val total = weights.sum()
+            var r = rng.nextDouble() * total
+            var chosenIdx = 0
+            for (i in weights.indices) {
+                r -= weights[i]
+                if (r <= 0.0) {
+                    chosenIdx = i
+                    break
+                }
+            }
+            picked.add(remaining.removeAt(chosenIdx))
+        }
+
+        return picked.sortedByDescending { it.scoreCp }
+            .mapIndexed { idx, m -> m.copy(rank = idx + 1) }
+    }
+}
 
 /**
  * Pure-Kotlin parser for Stockfish UCI MultiPV info lines.
@@ -50,15 +216,16 @@ object UciParser {
         val from = Square.fromAlgebraic(uci.substring(0, 2)) ?: return null
         val to = Square.fromAlgebraic(uci.substring(2, 4)) ?: return null
 
-        val (winPct, evalText) = if (scoreType == "mate") {
+        val (winPct, evalText, cpScore) = if (scoreType == "mate") {
             val pct = if (scoreVal > 0) 99 else 1
             val label = if (scoreVal > 0) "M$scoreVal" else "-M${-scoreVal}"
-            pct to label
+            val pseudoCp = if (scoreVal > 0) 10000 - scoreVal * 10 else -10000 - scoreVal * 10
+            Triple(pct, label, pseudoCp)
         } else {
             val pct = centipawnsToWinPercent(scoreVal)
             val pawns = scoreVal / 100.0
             val label = if (pawns >= 0) String.format("+%.1f", pawns) else String.format("%.1f", pawns)
-            pct to label
+            Triple(pct, label, scoreVal)
         }
 
         return MoveSuggestion(
@@ -68,7 +235,8 @@ object UciParser {
             to = to,
             winPercent = winPct,
             evalLabel = evalText,
-            depth = depth
+            depth = depth,
+            scoreCp = cpScore
         )
     }
 
@@ -83,26 +251,63 @@ object UciParser {
 }
 
 /**
- * Manages the bundled native Stockfish 19 ARM64 UCI process (jniLibs/arm64-v8a/libstockfish.so),
- * with automatic fallback to a built-in pure-Kotlin tactical engine if running on an unsupported ABI.
+ * Manages the bundled native Stockfish ARM64 UCI process (jniLibs/arm64-v8a/libstockfish.so)
+ * with instant non-blocking search cancellation and dynamic Elo 100..3300 configuration.
  */
 class StockfishEngine(private val context: Context) {
-    private val mutex = Mutex()
+    private val readMutex = Mutex()
+    private val writeLock = Any()
+
     private var process: Process? = null
     private var writer: BufferedWriter? = null
     private var reader: BufferedReader? = null
     private var usingNativeStockfish = false
 
+    private var supportsUciElo = false
+    private var nativeMinElo = 1320
+    private var nativeMaxElo = 3190
+    private var appliedConfig: EloProfile.Config? = null
+
+    private val activeGeneration = AtomicInteger(0)
+
+    @Volatile var targetElo: Int = EloProfile.DEFAULT_ELO
+        private set
+
     val engineName: String
-        get() = if (usingNativeStockfish) "Stockfish 19 NNUE" else "Built-in Fallback Engine"
+        get() = if (usingNativeStockfish) {
+            if (supportsUciElo) "Stockfish 19 NNUE" else "Stockfish 11 ARM64"
+        } else {
+            "Fallback Engine"
+        }
+
+    fun setTargetElo(elo: Int) {
+        targetElo = EloProfile.clamp(elo)
+    }
+
+    /**
+     * Immediately interrupts any ongoing Stockfish search so the next position starts
+     * without waiting for the previous movetime to expire.
+     */
+    fun interruptSearch() {
+        activeGeneration.incrementAndGet()
+        synchronized(writeLock) {
+            try {
+                writer?.apply {
+                    write("stop\n")
+                    flush()
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
 
     suspend fun start(): Boolean = withContext(Dispatchers.IO) {
-        mutex.withLock {
+        readMutex.withLock {
             if (process != null && process!!.isAlive) return@withContext true
 
             val binaryFile = File(context.applicationInfo.nativeLibraryDir, "libstockfish.so")
             if (!binaryFile.exists() || !binaryFile.canExecute()) {
-                Log.w(TAG, "Native Stockfish not found/executable at ${binaryFile.absolutePath}; using Kotlin fallback.")
+                Log.w(TAG, "Native Stockfish not found at ${binaryFile.absolutePath}; using Kotlin fallback.")
                 usingNativeStockfish = false
                 return@withContext true
             }
@@ -117,20 +322,31 @@ class StockfishEngine(private val context: Context) {
                 process = proc
                 writer = w
                 reader = r
+                supportsUciElo = false
+                nativeMinElo = 1320
+                nativeMaxElo = 3190
+                appliedConfig = null
 
                 sendLocked("uci")
-                waitForTokenLocked("uciok", 4000)
+                parseUciCapabilitiesLocked(4000)
 
                 val threads = Runtime.getRuntime().availableProcessors().coerceIn(1, 2)
                 sendLocked("setoption name Threads value $threads")
                 sendLocked("setoption name Hash value 32")
-                sendLocked("setoption name MultiPV value 3")
+
+                val initialConfig = EloProfile.buildConfig(
+                    rawElo = targetElo,
+                    baseMoveTimeMs = 500,
+                    supportsUciElo = supportsUciElo,
+                    nativeMinElo = nativeMinElo,
+                    nativeMaxElo = nativeMaxElo
+                )
+                applyConfigLocked(initialConfig)
+
                 sendLocked("isready")
                 val ready = waitForTokenLocked("readyok", 4000)
                 usingNativeStockfish = ready
-                if (!ready) {
-                    stopLocked()
-                }
+                if (!ready) stopLocked()
                 true
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to launch Stockfish binary, falling back to Kotlin engine", e)
@@ -143,61 +359,161 @@ class StockfishEngine(private val context: Context) {
 
     suspend fun analyze(
         fen: String,
-        moveTimeMs: Int = 700,
+        moveTimeMs: Int = 500,
         onProgress: ((List<MoveSuggestion>) -> Unit)? = null
     ): List<MoveSuggestion> = withContext(Dispatchers.IO) {
-        mutex.withLock {
+        // Pre-empt any currently running search immediately (do NOT wait for readMutex first!)
+        val myGen = activeGeneration.incrementAndGet()
+        synchronized(writeLock) {
+            try {
+                writer?.apply {
+                    write("stop\n")
+                    flush()
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        readMutex.withLock {
+            if (activeGeneration.get() != myGen) return@withContext emptyList()
+
+            val config = EloProfile.buildConfig(
+                rawElo = targetElo,
+                baseMoveTimeMs = moveTimeMs,
+                supportsUciElo = supportsUciElo,
+                nativeMinElo = nativeMinElo,
+                nativeMaxElo = nativeMaxElo
+            )
+
             if (!usingNativeStockfish || process == null || !process!!.isAlive) {
-                val fallback = FallbackChessEngine.analyze(fen)
-                onProgress?.invoke(fallback)
+                val fallback = FallbackChessEngine.analyze(fen, config.clampedElo)
+                if (activeGeneration.get() == myGen) onProgress?.invoke(fallback)
                 return@withContext fallback
             }
 
             try {
-                val bestByRank = HashMap<Int, MoveSuggestion>()
-                sendLocked("stop")
-                sendLocked("position fen $fen")
-                sendLocked("go movetime $moveTimeMs")
+                // Reconfigure engine options immediately when Elo slider changes
+                if (appliedConfig?.mode != config.mode ||
+                    appliedConfig?.clampedElo != config.clampedElo ||
+                    appliedConfig?.multiPv != config.multiPv ||
+                    appliedConfig?.skillLevel != config.skillLevel
+                ) {
+                    applyConfigLocked(config)
+                    sendLocked("isready")
+                    waitForTokenLocked("readyok", 1500)
+                }
 
-                val deadline = System.currentTimeMillis() + moveTimeMs + 3000L
+                if (activeGeneration.get() != myGen) return@withContext emptyList()
+
+                val bestByRank = HashMap<Int, MoveSuggestion>()
+                sendLocked("position fen $fen")
+                val goCmd = if (config.maxDepth != null) {
+                    "go depth ${config.maxDepth} movetime ${config.recommendedMoveTimeMs}"
+                } else {
+                    "go movetime ${config.recommendedMoveTimeMs}"
+                }
+                sendLocked(goCmd)
+
+                val deadline = System.currentTimeMillis() + config.recommendedMoveTimeMs + 2500L
                 val r = reader ?: return@withContext emptyList()
                 var lastEmitDepth = 0
+                var lastEmitTime = 0L
 
                 while (System.currentTimeMillis() < deadline) {
                     val line = r.readLine() ?: break
                     if (line.startsWith("bestmove")) {
                         break
                     }
+                    if (activeGeneration.get() != myGen) {
+                        // Drain until bestmove so the stream stays strictly synchronized for the next search
+                        continue
+                    }
                     val parsed = UciParser.parseInfoLine(line)
-                    if (parsed != null && parsed.rank in 1..3) {
+                    if (parsed != null && parsed.rank in 1..config.multiPv) {
                         bestByRank[parsed.rank] = parsed
-                        if (parsed.depth > lastEmitDepth && parsed.depth >= 6 && bestByRank.isNotEmpty()) {
+                        val now = System.currentTimeMillis()
+                        val shouldEmit = (config.mode != EloProfile.Mode.LOW_ELO_MULTI_PV) &&
+                            bestByRank.isNotEmpty() &&
+                            (parsed.depth > lastEmitDepth && parsed.depth >= 5 || (now - lastEmitTime) > 180L)
+                        if (shouldEmit) {
                             lastEmitDepth = parsed.depth
-                            onProgress?.invoke(bestByRank.values.sortedBy { it.rank })
+                            lastEmitTime = now
+                            val currentTop = bestByRank.values.sortedBy { it.rank }.take(3)
+                            onProgress?.invoke(currentTop)
                         }
                     }
                 }
-                val finalMoves = bestByRank.values.sortedBy { it.rank }
+
+                if (activeGeneration.get() != myGen) return@withContext emptyList()
+
+                val rawPool = bestByRank.values.sortedBy { it.rank }
+                val finalMoves = if (config.mode == EloProfile.Mode.LOW_ELO_MULTI_PV) {
+                    EloProfile.selectMovesForElo(rawPool, config.clampedElo, fen)
+                } else {
+                    rawPool.take(3).mapIndexed { idx, m -> m.copy(rank = idx + 1) }
+                }
                 onProgress?.invoke(finalMoves)
                 finalMoves
             } catch (e: Exception) {
                 Log.e(TAG, "Stockfish analyze failed", e)
-                FallbackChessEngine.analyze(fen)
+                val fallback = FallbackChessEngine.analyze(fen, config.clampedElo)
+                if (activeGeneration.get() == myGen) onProgress?.invoke(fallback)
+                fallback
             }
         }
     }
 
     suspend fun stop() = withContext(Dispatchers.IO) {
-        mutex.withLock {
+        interruptSearch()
+        readMutex.withLock {
             stopLocked()
         }
     }
 
+    private fun applyConfigLocked(config: EloProfile.Config) {
+        sendLocked("setoption name MultiPV value ${config.multiPv}")
+        when (config.mode) {
+            EloProfile.Mode.FULL_STRENGTH -> {
+                if (supportsUciElo) sendLocked("setoption name UCI_LimitStrength value false")
+                sendLocked("setoption name Skill Level value 20")
+            }
+            EloProfile.Mode.NATIVE_UCI_ELO -> {
+                sendLocked("setoption name UCI_LimitStrength value true")
+                sendLocked("setoption name UCI_Elo value ${config.clampedElo}")
+            }
+            EloProfile.Mode.LOW_ELO_MULTI_PV -> {
+                if (supportsUciElo) sendLocked("setoption name UCI_LimitStrength value false")
+                sendLocked("setoption name Skill Level value ${config.skillLevel}")
+            }
+        }
+        appliedConfig = config
+    }
+
+    private fun parseUciCapabilitiesLocked(timeoutMs: Long) {
+        val r = reader ?: return
+        val minRegex = Regex("\\bmin\\s+(\\d+)")
+        val maxRegex = Regex("\\bmax\\s+(\\d+)")
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val line = r.readLine() ?: return
+            val trimmed = line.trim()
+            if (trimmed.startsWith("option name UCI_Elo")) {
+                supportsUciElo = true
+                minRegex.find(trimmed)?.groupValues?.get(1)?.toIntOrNull()?.let { nativeMinElo = it }
+                maxRegex.find(trimmed)?.groupValues?.get(1)?.toIntOrNull()?.let { nativeMaxElo = it }
+            } else if (trimmed == "uciok") {
+                return
+            }
+        }
+    }
+
     private fun sendLocked(cmd: String) {
-        writer?.apply {
-            write(cmd)
-            newLine()
-            flush()
+        synchronized(writeLock) {
+            writer?.apply {
+                write(cmd)
+                newLine()
+                flush()
+            }
         }
     }
 
@@ -212,19 +528,22 @@ class StockfishEngine(private val context: Context) {
     }
 
     private fun stopLocked() {
-        try {
-            writer?.write("quit\n")
-            writer?.flush()
-        } catch (_: Exception) {
+        synchronized(writeLock) {
+            try {
+                writer?.write("quit\n")
+                writer?.flush()
+            } catch (_: Exception) {
+            }
+            try {
+                process?.destroy()
+            } catch (_: Exception) {
+            }
+            process = null
+            writer = null
+            reader = null
+            usingNativeStockfish = false
+            appliedConfig = null
         }
-        try {
-            process?.destroy()
-        } catch (_: Exception) {
-        }
-        process = null
-        writer = null
-        reader = null
-        usingNativeStockfish = false
     }
 
     companion object {
@@ -233,7 +552,7 @@ class StockfishEngine(private val context: Context) {
 }
 
 /**
- * Lightweight 2-ply alpha-beta fallback engine used only on non-ARM64 emulators.
+ * Lightweight alpha-beta fallback engine used only if the native Stockfish binary is unavailable.
  */
 object FallbackChessEngine {
     private val pieceValues = mapOf(
@@ -245,18 +564,19 @@ object FallbackChessEngine {
         PieceType.KING to 20000
     )
 
-    fun analyze(fen: String): List<MoveSuggestion> {
+    fun analyze(fen: String, targetElo: Int = 1800): List<MoveSuggestion> {
         val game = ChessGame.fromFen(fen)
         val moves = game.generateLegalMoves()
         if (moves.isEmpty()) return emptyList()
 
+        val searchDepth = if (targetElo < 800) 1 else 2
         val scored = moves.map { move ->
             val next = game.applyMove(move)
-            val score = -negamax(next, 2, -999999, 999999)
+            val score = -negamax(next, searchDepth, -999999, 999999)
             move to score
-        }.sortedByDescending { it.second }.take(3)
+        }.sortedByDescending { it.second }.take(if (targetElo < 1200) 8 else 3)
 
-        return scored.mapIndexed { idx, (move, cp) ->
+        val candidates = scored.mapIndexed { idx, (move, cp) ->
             val winPct = UciParser.centipawnsToWinPercent(cp)
             val pawns = cp / 100.0
             MoveSuggestion(
@@ -266,9 +586,11 @@ object FallbackChessEngine {
                 to = move.to,
                 winPercent = winPct,
                 evalLabel = if (pawns >= 0) String.format("+%.1f", pawns) else String.format("%.1f", pawns),
-                depth = 3
+                depth = searchDepth + 1,
+                scoreCp = cp
             )
         }
+        return EloProfile.selectMovesForElo(candidates, targetElo, fen)
     }
 
     private fun negamax(game: ChessGame, depth: Int, alpha: Int, beta: Int): Int {

@@ -1,0 +1,69 @@
+package com.chesslens.overlay.service
+
+import android.content.Context
+import com.chesslens.overlay.engine.EloProfile
+
+enum class PlayerSideMode(val shortLabel: String, val displayLabel: String) {
+    AUTO("AUTO", "Auto"),
+    WHITE("PUTIH", "Putih"),
+    BLACK("HITAM", "Hitam");
+
+    fun next(): PlayerSideMode = when (this) {
+        AUTO -> WHITE
+        WHITE -> BLACK
+        BLACK -> AUTO
+    }
+
+    companion object {
+        fun fromName(name: String?): PlayerSideMode =
+            entries.firstOrNull { it.name == name } ?: AUTO
+    }
+}
+
+object OverlaySettings {
+    private const val PREFS = "chesslens_prefs"
+    private const val KEY_AUTO_MODE = "auto_mode"
+    private const val KEY_MOVE_TIME_MS = "move_time_ms"
+    private const val KEY_TARGET_ELO = "target_elo"
+    private const val KEY_PLAYER_SIDE = "player_side"
+
+    fun isAutoMode(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_AUTO_MODE, true)
+
+    fun setAutoMode(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_AUTO_MODE, enabled)
+            .apply()
+    }
+
+    fun getMoveTimeMs(context: Context): Int =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_MOVE_TIME_MS, 500)
+
+    fun setMoveTimeMs(context: Context, moveTimeMs: Int) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putInt(KEY_MOVE_TIME_MS, moveTimeMs)
+            .apply()
+    }
+
+    fun getTargetElo(context: Context): Int = EloProfile.clamp(
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getInt(KEY_TARGET_ELO, EloProfile.DEFAULT_ELO)
+    )
+
+    fun setTargetElo(context: Context, elo: Int) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putInt(KEY_TARGET_ELO, EloProfile.clamp(elo))
+            .apply()
+    }
+
+    fun getPlayerSide(context: Context): PlayerSideMode = PlayerSideMode.fromName(
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_PLAYER_SIDE, PlayerSideMode.AUTO.name)
+    )
+
+    fun setPlayerSide(context: Context, side: PlayerSideMode) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_PLAYER_SIDE, side.name)
+            .apply()
+    }
+}

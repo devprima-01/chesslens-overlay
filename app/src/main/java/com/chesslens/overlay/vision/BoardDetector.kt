@@ -118,6 +118,19 @@ class BoardDetector {
     }
 
     /**
+     * Fast <0.2ms verification that a previously locked board is still at the same screen coordinates.
+     */
+    fun isStillValid(fullFrame: RgbFrame, bounds: BoardBounds): Boolean {
+        val targetW = 240
+        val small = fullFrame.downscaleToWidth(targetW)
+        val scale = fullFrame.width.toFloat() / small.width.toFloat()
+        val l = (bounds.left / scale).roundToInt()
+        val t = (bounds.top / scale).roundToInt()
+        val sz = (bounds.size / scale).roundToInt()
+        return scoreCheckerboard(small, l, t, sz) >= 0.62f
+    }
+
+    /**
      * Finds intervals [start, start + size] whose 9 equally spaced grid lines have strong gradient peaks.
      */
     private fun findPeriodicSpans(profile: FloatArray, minSize: Int, maxSize: Int): List<Pair<Int, Int>> {
