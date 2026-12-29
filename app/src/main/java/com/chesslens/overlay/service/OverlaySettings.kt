@@ -2,6 +2,7 @@ package com.chesslens.overlay.service
 
 import android.content.Context
 import com.chesslens.overlay.engine.EloProfile
+import com.chesslens.overlay.gambit.GambitBook
 
 enum class PlayerSideMode(val shortLabel: String, val displayLabel: String) {
     AUTO("AUTO", "Auto"),
@@ -26,6 +27,8 @@ object OverlaySettings {
     private const val KEY_MOVE_TIME_MS = "move_time_ms"
     private const val KEY_TARGET_ELO = "target_elo"
     private const val KEY_PLAYER_SIDE = "player_side"
+    private const val KEY_GAMBIT_ID = "gambit_id"
+    private const val KEY_LOCK_BOX = "lock_box"
     private const val KEY_PILL_X = "pill_x"
     private const val KEY_PILL_Y = "pill_y"
 
@@ -39,7 +42,7 @@ object OverlaySettings {
     }
 
     fun getMoveTimeMs(context: Context): Int =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_MOVE_TIME_MS, 500)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_MOVE_TIME_MS, 350)
 
     fun setMoveTimeMs(context: Context, moveTimeMs: Int) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
@@ -66,6 +69,25 @@ object OverlaySettings {
     fun setPlayerSide(context: Context, side: PlayerSideMode) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString(KEY_PLAYER_SIDE, side.name)
+            .apply()
+    }
+
+    fun getGambitId(context: Context): String =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_GAMBIT_ID, GambitBook.NONE_ID) ?: GambitBook.NONE_ID
+
+    fun setGambitId(context: Context, gambitId: String) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_GAMBIT_ID, gambitId)
+            .apply()
+    }
+
+    fun isBoxLocked(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_LOCK_BOX, false)
+
+    fun setBoxLocked(context: Context, locked: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_LOCK_BOX, locked)
             .apply()
     }
 

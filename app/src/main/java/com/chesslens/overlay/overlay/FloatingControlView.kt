@@ -12,17 +12,23 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.chesslens.overlay.chess.PieceColor
 import com.chesslens.overlay.engine.EloProfile
 import com.chesslens.overlay.engine.MoveSuggestion
+import com.chesslens.overlay.gambit.GambitBook
 import com.chesslens.overlay.service.OverlaySettings
 import com.chesslens.overlay.service.PlayerSideMode
 import kotlin.math.abs
 
 /**
- * Collapsible, draggable floating control overlay:
- * - Collapsed pill: live status dot + move/turn label + color chip + settings toggle + sync + eye + close
- * - Expanded panel: Player Color selector, Elo 100..3300 stepper & presets, Top 3 Moves list,
- *   and LIVE 8x8 recognized board preview!
+ * Collapsible, draggable floating HUD v2.0:
+ * - Collapsed pill: status dot + move/gambit readout + color chip + settings + sync + eye + close
+ * - Expanded panel:
+ *   1. Live 52-Gambit switcher (`◀` / `▶` + `OFF`) filtered to current side
+ *   2. Player Color selector (`Auto` / `Putih` / `Hitam`)
+ *   3. Elo 100..3300 `-100` / `+100` stepper + 8 quick presets
+ *   4. Top 3 Recommended Moves text HUD (highlighting `★ GAMBIT` book moves)
+ *   5. Live 8x8 Recognized Board Preview + `🔒 Kunci Kotak` toggle for 0ms board lock!
  */
 @SuppressLint("ViewConstructor")
 class FloatingControlView(
@@ -31,8 +37,11 @@ class FloatingControlView(
     private val layoutParams: WindowManager.LayoutParams,
     private val onScanClick: () -> Unit,
     private val onToggleAutoClick: () -> Unit,
+    private val onToggleBoxLockClick: () -> Unit,
     private val onSideSelected: (PlayerSideMode) -> Unit,
     private val onEloChanged: (Int) -> Unit,
+    private val onGambitChanged: (String) -> Unit,
+    private val onOpenAppClick: () -> Unit,
     private val onToggleVisibleClick: () -> Unit,
     private val onCloseClick: () -> Unit
 ) : LinearLayout(context) {
@@ -40,6 +49,8 @@ class FloatingControlView(
     private var expanded = false
     private var currentSide = PlayerSideMode.AUTO
     private var currentElo = EloProfile.DEFAULT_ELO
+    private var currentGambitId = GambitBook.NONE_ID
+    private var isBoxLocked = false
 
     private val pillRow: LinearLayout
     private val expandedPanel: LinearLayout
@@ -52,8 +63,11 @@ class FloatingControlView(
 
     // Expanded panel widgets
     private val panelTitle: TextView
+    private val gambitNameText: TextView
+    private val gambitDescText: TextView
     private val eloValueText: TextView
     private val modeToggleChip: TextView
+    private val lockBoxChip: TextView
     private val topMovesText: TextView
     private val boardPreviewText: TextView
     private val engineFooterText: TextView
@@ -72,8 +86,8 @@ class FloatingControlView(
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(24).toFloat()
-                setColor(Color.argb(240, 16, 20, 28))
-                setStroke(dp(1), Color.argb(160, 0, 232, 126))
+                setColor(Color.argb(242, 14, 18, 26))
+                setStroke(dp(1), Color.argb(175, 0, 232, 126))
             }
         }
 
@@ -117,43 +131,93 @@ class FloatingControlView(
 
         addView(pillRow)
 
-        // ===== 2. Expanded Dark Translucent Control Panel =====
+        // ===== 2. Expanded Control Panel v2.0 =====
         expandedPanel = LinearLayout(context).apply {
             orientation = VERTICAL
             visibility = GONE
             setPadding(dp(12), dp(10), dp(12), dp(10))
-            layoutParams = LayoutParams(dp(286), LayoutParams.WRAP_CONTENT)
+            layoutParams = LayoutParams(dp(296), LayoutParams.WRAP_CONTENT)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(18).toFloat()
-                setColor(Color.argb(244, 14, 18, 26))
-                setStroke(dp(1), Color.argb(160, 0, 232, 126))
+                setColor(Color.argb(246, 12, 16, 24))
+                setStroke(dp(1), Color.argb(175, 0, 232, 126))
             }
         }
 
         val header = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(8))
+            setPadding(0, 0, 0, dp(6))
         }
         panelTitle = TextView(context).apply {
-            text = "♟ ChessLens v1.3"
+            text = "♟ ChessLens v2.0"
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
         }
         header.addView(panelTitle)
+        header.addView(makeChip("Daftar 52", Color.rgb(255, 183, 77)) {
+            setExpanded(false)
+            onOpenAppClick()
+        })
         header.addView(makeChip("−", Color.rgb(203, 213, 225)) { setExpanded(false) })
         header.addView(makeChip("✕", Color.rgb(255, 82, 82)) { onCloseClick() })
         expandedPanel.addView(header)
 
+        // --- Gambit Selector Bar (52 Variations!) ---
+        expandedPanel.addView(makeSectionLabel("MODE GAMBIT (52 VARIASI PUTIH & HITAM)"))
+        val gambitRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(3)
+            }
+        }
+        gambitRow.addView(makeStepperButton("◀") {
+            val filter = sideFilterColor()
+            onGambitChanged(GambitBook.cycleGambit(currentGambitId, -1, filter))
+        })
+        gambitNameText = TextView(context).apply {
+            text = "Stockfish Murni (OFF)"
+            setTextColor(Color.rgb(255, 183, 77))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            maxLines = 1
+            setPadding(dp(4), 0, dp(4), 0)
+            layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+        }
+        gambitRow.addView(gambitNameText)
+        gambitRow.addView(makeStepperButton("▶") {
+            val filter = sideFilterColor()
+            onGambitChanged(GambitBook.cycleGambit(currentGambitId, +1, filter))
+        })
+        gambitRow.addView(makeChip("OFF", Color.rgb(255, 138, 128)) {
+            onGambitChanged(GambitBook.NONE_ID)
+        })
+        expandedPanel.addView(gambitRow)
+
+        gambitDescText = TextView(context).apply {
+            text = "Ketuk ◀ / ▶ atau tombol 'Daftar 52' untuk memilih gambit"
+            setTextColor(Color.rgb(148, 163, 184))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+            maxLines = 1
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(2)
+                bottomMargin = dp(7)
+            }
+        }
+        expandedPanel.addView(gambitDescText)
+
+        // --- Player Color Selector ---
         expandedPanel.addView(makeSectionLabel("WARNA PEMAIN"))
         val sideRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(4)
-                bottomMargin = dp(8)
+                topMargin = dp(3)
+                bottomMargin = dp(7)
             }
         }
         for (mode in listOf(PlayerSideMode.AUTO, PlayerSideMode.WHITE, PlayerSideMode.BLACK)) {
@@ -165,13 +229,14 @@ class FloatingControlView(
         }
         expandedPanel.addView(sideRow)
 
+        // --- Elo Stepper & Presets ---
         expandedPanel.addView(makeSectionLabel("KEKUATAN ENGINE (ELO 100 – 3300)"))
         val stepperRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(4)
-                bottomMargin = dp(5)
+                topMargin = dp(3)
+                bottomMargin = dp(4)
             }
         }
         stepperRow.addView(makeStepperButton("−100") {
@@ -180,7 +245,7 @@ class FloatingControlView(
         eloValueText = TextView(context).apply {
             text = "$currentElo • ${EloProfile.tierLabel(currentElo)}"
             setTextColor(Color.rgb(0, 232, 126))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             gravity = Gravity.CENTER
             layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
@@ -194,7 +259,7 @@ class FloatingControlView(
         val presetRow1 = LinearLayout(context).apply {
             orientation = HORIZONTAL
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(4)
+                bottomMargin = dp(3)
             }
         }
         for ((elo, label) in listOf(200 to "200", 600 to "600", 1000 to "1000", 1400 to "1400")) {
@@ -207,7 +272,7 @@ class FloatingControlView(
         val presetRow2 = LinearLayout(context).apply {
             orientation = HORIZONTAL
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(8)
+                bottomMargin = dp(7)
             }
         }
         for ((elo, label) in listOf(1800 to "1800", 2200 to "2200", 2600 to "2600", 3300 to "MAX")) {
@@ -217,39 +282,39 @@ class FloatingControlView(
         }
         expandedPanel.addView(presetRow2)
 
-        // Top 3 Moves live readout
+        // --- Top 3 Moves Readout ---
         expandedPanel.addView(makeSectionLabel("3 REKOMENDASI TERBAIK"))
         topMovesText = TextView(context).apply {
             text = "Menunggu giliran Anda..."
             setTextColor(Color.rgb(175, 248, 255))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             typeface = Typeface.MONOSPACE
-            setPadding(dp(8), dp(5), dp(8), dp(5))
+            setPadding(dp(8), dp(4), dp(8), dp(4))
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(3)
-                bottomMargin = dp(7)
+                topMargin = dp(2)
+                bottomMargin = dp(6)
             }
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(9).toFloat()
-                setColor(Color.argb(135, 20, 14, 68))
-                setStroke(dp(1), Color.argb(90, 0, 176, 255))
+                setColor(Color.argb(140, 20, 14, 68))
+                setStroke(dp(1), Color.argb(95, 0, 176, 255))
             }
         }
         expandedPanel.addView(topMovesText)
 
-        // Live 8x8 recognized board preview
+        // --- Live 8x8 Board Preview ---
         expandedPanel.addView(makeSectionLabel("PAPAN YANG TERBACA LIVE (64 KOTAK)"))
         boardPreviewText = TextView(context).apply {
             text = "Belum ada papan terbaca"
             setTextColor(Color.rgb(226, 232, 240))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
             typeface = Typeface.MONOSPACE
             gravity = Gravity.CENTER
-            setPadding(dp(6), dp(5), dp(6), dp(5))
+            setPadding(dp(6), dp(4), dp(6), dp(4))
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(3)
-                bottomMargin = dp(8)
+                topMargin = dp(2)
+                bottomMargin = dp(7)
             }
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
@@ -260,24 +325,27 @@ class FloatingControlView(
         }
         expandedPanel.addView(boardPreviewText)
 
+        // --- Bottom Quick Actions (including Kunci Kotak for 0ms board lock!) ---
         val actionRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(5)
+                bottomMargin = dp(4)
             }
         }
         modeToggleChip = makeSegmentButton("AUTO") { onToggleAutoClick() }
+        lockBoxChip = makeSegmentButton("🔓 Kotak") { onToggleBoxLockClick() }
         actionRow.addView(modeToggleChip)
+        actionRow.addView(lockBoxChip)
         actionRow.addView(makeSegmentButton("⟳ Sync") { onScanClick() })
-        actionRow.addView(makeSegmentButton("👁 Panah") { onToggleVisibleClick() })
+        actionRow.addView(makeSegmentButton("👁") { onToggleVisibleClick() })
         expandedPanel.addView(actionRow)
 
         engineFooterText = TextView(context).apply {
             text = "Stockfish 19 • Siap"
             setTextColor(Color.rgb(148, 163, 184))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
             gravity = Gravity.CENTER
-            setPadding(0, dp(2), 0, 0)
+            setPadding(0, dp(1), 0, 0)
         }
         expandedPanel.addView(engineFooterText)
 
@@ -286,6 +354,12 @@ class FloatingControlView(
         enableDragging(pillRow)
         enableDragging(header)
         refreshHighlightStates()
+    }
+
+    private fun sideFilterColor(): PieceColor? = when (currentSide) {
+        PlayerSideMode.WHITE -> PieceColor.WHITE
+        PlayerSideMode.BLACK -> PieceColor.BLACK
+        PlayerSideMode.AUTO -> null
     }
 
     private fun setExpanded(open: Boolean) {
@@ -301,10 +375,12 @@ class FloatingControlView(
     fun updateState(
         label: String,
         boardLocked: Boolean,
+        boxPositionPinned: Boolean,
         autoMode: Boolean,
         visible: Boolean,
         sideMode: PlayerSideMode,
         elo: Int,
+        gambitId: String,
         engineName: String,
         boardPreview: String? = null,
         suggestions: List<MoveSuggestion> = emptyList()
@@ -312,6 +388,8 @@ class FloatingControlView(
         post {
             currentSide = sideMode
             currentElo = EloProfile.clamp(elo)
+            currentGambitId = gambitId
+            isBoxLocked = boxPositionPinned
 
             statusText.text = label
             statusDot.background = makeDot(
@@ -335,16 +413,33 @@ class FloatingControlView(
             )
             visBtn.alpha = if (visible) 1f else 0.4f
 
-            panelTitle.text = "♟ ChessLens v1.3 • $currentElo"
+            val activeGambit = GambitBook.findById(gambitId)
+            if (activeGambit != null) {
+                val sideTag = if (activeGambit.color == PieceColor.WHITE) "P" else "H"
+                gambitNameText.text = "★ ${activeGambit.name} [$sideTag]"
+                gambitNameText.setTextColor(Color.rgb(0, 232, 126))
+                gambitDescText.text = "${activeGambit.signature} • ${activeGambit.description}"
+            } else {
+                gambitNameText.text = "Stockfish Murni (Tanpa Gambit)"
+                gambitNameText.setTextColor(Color.rgb(203, 213, 225))
+                gambitDescText.text = "Ketuk ◀ / ▶ atau 'Daftar 52' untuk aktifkan pembukaan gambit"
+            }
+
+            panelTitle.text = "♟ ChessLens v2.0 • $currentElo"
             eloValueText.text = "$currentElo • ${EloProfile.tierLabel(currentElo)}"
-            modeToggleChip.text = if (autoMode) "Scan: AUTO" else "Scan: 1-TAP"
+            modeToggleChip.text = if (autoMode) "AUTO" else "1-TAP"
             modeToggleChip.setTextColor(if (autoMode) Color.rgb(41, 182, 246) else Color.rgb(255, 183, 77))
+
+            lockBoxChip.text = if (boxPositionPinned) "🔒 Kunci" else "🔓 Auto"
+            lockBoxChip.setTextColor(if (boxPositionPinned) Color.rgb(0, 232, 126) else Color.rgb(226, 232, 240))
 
             topMovesText.text = if (suggestions.isEmpty()) {
                 label
             } else {
                 suggestions.sortedBy { it.rank }.joinToString("\n") { m ->
-                    "#${m.rank} ${m.uciMove}  •  ${m.winPercent}% (${m.evalLabel})"
+                    val prefix = if (m.isGambitBook) "★ #1" else "  #${m.rank}"
+                    val tag = if (m.isGambitBook) "GAMBIT (${m.winPercent}%)" else "${m.winPercent}% (${m.evalLabel})"
+                    "$prefix ${m.uciMove}  •  $tag"
                 }
             }
 
@@ -381,7 +476,7 @@ class FloatingControlView(
     private fun makeSectionLabel(text: String): TextView = TextView(context).apply {
         this.text = text
         setTextColor(Color.rgb(148, 163, 184))
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
 
@@ -389,7 +484,7 @@ class FloatingControlView(
         return TextView(context).apply {
             text = label
             setTextColor(textColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             gravity = Gravity.CENTER
             setPadding(dp(7), dp(4), dp(7), dp(4))
@@ -409,10 +504,10 @@ class FloatingControlView(
         return TextView(context).apply {
             text = label
             setTextColor(Color.rgb(226, 232, 240))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             gravity = Gravity.CENTER
-            setPadding(dp(4), dp(7), dp(4), dp(7))
+            setPadding(dp(3), dp(6), dp(3), dp(6))
             layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = dp(4)
             }
@@ -429,13 +524,13 @@ class FloatingControlView(
         return TextView(context).apply {
             text = label
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             gravity = Gravity.CENTER
-            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setPadding(dp(9), dp(5), dp(9), dp(5))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(10).toFloat()
+                cornerRadius = dp(9).toFloat()
                 setColor(Color.argb(65, 255, 255, 255))
             }
             setOnClickListener { onClick() }
@@ -446,10 +541,10 @@ class FloatingControlView(
         return TextView(context).apply {
             text = label
             setTextColor(Color.rgb(226, 232, 240))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             gravity = Gravity.CENTER
-            setPadding(dp(2), dp(6), dp(2), dp(6))
+            setPadding(dp(2), dp(5), dp(2), dp(5))
             layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = dp(4)
             }

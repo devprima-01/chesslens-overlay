@@ -18,22 +18,23 @@ import kotlin.math.sin
 
 /**
  * Full-screen transparent, click-through View that renders:
- * - Physical-screen-aligned coordinates (`getLocationOnScreen` compensation for status bars/notches!)
- * - Outer corner lock brackets & horizontal Eval Bar OUTSIDE the 8x8 squares (zero pixel intrusion!)
- * - Origin ring on #1 move + chroma-keyed arrows (#1 Emerald, #2 Cyan, #3 Neon Violet) + rank & win% badges.
+ * - Physical-screen-aligned coordinates (`getLocationOnScreen` compensation for status bars/notches)
+ * - Outer corner lock brackets & horizontal Eval Bar OUTSIDE the 8x8 squares (zero pixel intrusion)
+ * - Special ★ GAMBIT double origin ring & badge for Gambit Book moves, plus chroma-keyed Stockfish arrows.
  */
 class ArrowOverlayView(context: Context) : View(context) {
 
     private var boardBounds: BoardBounds? = null
     private var isFlipped: Boolean = false
     private var isMyTurn: Boolean = true
+    private var isBoxLocked: Boolean = false
     private var suggestions: List<MoveSuggestion> = emptyList()
     private var arrowsVisible: Boolean = true
     private val windowLocation = IntArray(2)
 
     private val bracketPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 4.5f
+        strokeWidth = 5f
         strokeCap = Paint.Cap.ROUND
     }
 
@@ -41,6 +42,12 @@ class ArrowOverlayView(context: Context) : View(context) {
         style = Paint.Style.STROKE
         strokeWidth = 4f
         color = Color.rgb(0, 232, 126)
+    }
+
+    private val gambitInnerRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 3f
+        color = Color.rgb(0, 176, 255)
     }
 
     private val outlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -56,7 +63,7 @@ class ArrowOverlayView(context: Context) : View(context) {
 
     private val badgeBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 2.5f
+        strokeWidth = 2.8f
     }
 
     private val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -87,13 +94,15 @@ class ArrowOverlayView(context: Context) : View(context) {
         flipped: Boolean,
         moves: List<MoveSuggestion>,
         visible: Boolean,
-        myTurn: Boolean = true
+        myTurn: Boolean = true,
+        boxLocked: Boolean = false
     ) {
         boardBounds = bounds
         isFlipped = flipped
         suggestions = moves
         arrowsVisible = visible
         isMyTurn = myTurn
+        isBoxLocked = boxLocked
         postInvalidate()
     }
 
@@ -102,7 +111,6 @@ class ArrowOverlayView(context: Context) : View(context) {
         if (!arrowsVisible) return
         val bounds = boardBounds ?: return
 
-        // Compensate for any WindowManager status-bar/cutout inset so coordinates match physical MediaProjection 1:1
         getLocationOnScreen(windowLocation)
         val saveCount = canvas.save()
         canvas.translate(-windowLocation[0].toFloat(), -windowLocation[1].toFloat())
@@ -131,17 +139,26 @@ class ArrowOverlayView(context: Context) : View(context) {
         val (cx, cy) = squareCenter(b, best.from)
         val inset = b.cellSize * 0.42f
         val rect = RectF(cx - inset, cy - inset, cx + inset, cy + inset)
+        originRingPaint.color = if (best.isGambitBook) Color.rgb(210, 40, 255) else Color.rgb(0, 232, 126)
         canvas.drawRoundRect(rect, 10f, 10f, originRingPaint)
+
+        if (best.isGambitBook) {
+            val inner = inset - 5f
+            if (inner > 6f) {
+                val innerRect = RectF(cx - inner, cy - inner, cx + inner, cy + inner)
+                canvas.drawRoundRect(innerRect, 8f, 8f, gambitInnerRingPaint)
+            }
+        }
     }
 
     private fun drawOuterCornerBrackets(canvas: Canvas, b: BoardBounds) {
-        bracketPaint.color = if (isMyTurn) {
-            Color.rgb(0, 232, 126)
-        } else {
-            Color.rgb(0, 176, 255)
+        bracketPaint.color = when {
+            isBoxLocked && isMyTurn -> Color.rgb(0, 232, 126)
+            isMyTurn -> Color.rgb(0, 232, 126)
+            else -> Color.rgb(0, 176, 255)
         }
 
-        val len = (b.cellSize * 0.38f).coerceAtLeast(20f)
+        val len = (b.cellSize * 0.40f).coerceAtLeast(22f)
         val maxScreenX = (width + windowLocation[0] - 1).toFloat()
         val maxScreenY = (height + windowLocation[1] - 1).toFloat()
 
@@ -178,6 +195,7 @@ class ArrowOverlayView(context: Context) : View(context) {
         val fillRight = barLeft + barW * fraction
         val fillRect = RectF(barLeft, barTop, fillRight, barTop + barH)
         evalFillPaint.color = when {
+            topMove.isGambitBook -> Color.rgb(0, 232, 126)
             topMove.winPercent >= 54 -> Color.rgb(0, 232, 126)
             topMove.winPercent <= 44 -> Color.rgb(210, 40, 255)
             else -> Color.rgb(0, 176, 255)
@@ -201,12 +219,12 @@ class ArrowOverlayView(context: Context) : View(context) {
         if (dist < 1f) return
 
         val (color, strokeRatio) = when (move.rank) {
-            1 -> Color.rgb(0, 232, 126) to 0.155f
+            1 -> Color.rgb(0, 232, 126) to 0.16f
             2 -> Color.rgb(0, 176, 255) to 0.12f
             else -> Color.rgb(210, 40, 255) to 0.105f
         }
 
-        val strokeWidth = (b.cellSize * strokeRatio).coerceIn(8f, 21f)
+        val strokeWidth = (b.cellSize * strokeRatio).coerceIn(8f, 22f)
         val headLength = strokeWidth * 2.2f
         val headWidth = strokeWidth * 1.9f
 
@@ -220,7 +238,7 @@ class ArrowOverlayView(context: Context) : View(context) {
         val shaftEndX = tipX - ux * (headLength * 0.72f)
         val shaftEndY = tipY - uy * (headLength * 0.72f)
 
-        outlinePaint.strokeWidth = strokeWidth + 4f
+        outlinePaint.strokeWidth = strokeWidth + 4.5f
         canvas.drawLine(startX, startY, shaftEndX, shaftEndY, outlinePaint)
 
         val shaftPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -250,8 +268,12 @@ class ArrowOverlayView(context: Context) : View(context) {
         }
         canvas.drawPath(headPath, headPaint)
 
-        val badgeText = if (move.rank == 1) "#1 ${move.winPercent}% (${move.evalLabel})" else "#${move.rank} ${move.winPercent}%"
-        badgeTextPaint.textSize = (b.cellSize * 0.195f).coerceIn(17f, 27f)
+        val badgeText = when {
+            move.isGambitBook -> "★ GAMBIT ${move.winPercent}%"
+            move.rank == 1 -> "#1 ${move.winPercent}% (${move.evalLabel})"
+            else -> "#${move.rank} ${move.winPercent}%"
+        }
+        badgeTextPaint.textSize = (b.cellSize * 0.19f).coerceIn(16.5f, 26f)
         val textW = badgeTextPaint.measureText(badgeText)
         val padH = 9f
         val padV = 4.5f
@@ -277,7 +299,7 @@ class ArrowOverlayView(context: Context) : View(context) {
         }
         placedBadges.add(rect)
 
-        badgeBorderPaint.color = color
+        badgeBorderPaint.color = if (move.isGambitBook) Color.rgb(210, 40, 255) else color
         canvas.drawRoundRect(rect, 11f, 11f, badgeBgPaint)
         canvas.drawRoundRect(rect, 11f, 11f, badgeBorderPaint)
         val textY = badgeCy - (fm.ascent + fm.descent) / 2f

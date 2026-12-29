@@ -21,14 +21,16 @@ import kotlin.math.roundToInt
 import kotlin.random.Random
 
 data class MoveSuggestion(
-    val rank: Int, // 1 = best, 2 = second, 3 = third
+    val rank: Int, // 1 = best (or active Gambit book move), 2 = second, 3 = third
     val uciMove: String,
     val from: Square,
     val to: Square,
     val winPercent: Int, // 0..100 for side to move
-    val evalLabel: String, // e.g. "+1.4", "M3"
+    val evalLabel: String, // e.g. "+1.4", "M3", "BOOK"
     val depth: Int,
-    val scoreCp: Int = 0
+    val scoreCp: Int = 0,
+    val isGambitBook: Boolean = false,
+    val gambitName: String? = null
 )
 
 /**
@@ -434,7 +436,7 @@ class StockfishEngine(private val context: Context) {
                         val now = System.currentTimeMillis()
                         val shouldEmit = (config.mode != EloProfile.Mode.LOW_ELO_MULTI_PV) &&
                             bestByRank.isNotEmpty() &&
-                            (parsed.depth > lastEmitDepth && parsed.depth >= 5 || (now - lastEmitTime) > 180L)
+                            ((parsed.depth > lastEmitDepth && parsed.depth >= 3) || (now - lastEmitTime) > 110L)
                         if (shouldEmit) {
                             lastEmitDepth = parsed.depth
                             lastEmitTime = now

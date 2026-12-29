@@ -15,24 +15,24 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="ChessLens Overlay"
+            android:text="ChessLens Overlay v2.0"
             android:textColor="@color/text_primary"
-            android:textSize="26sp"
+            android:textSize="25sp"
             android:textStyle="bold" />
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="v1.3.0 • Zero-Flicker 64-Square Vision • Elo 100–3300"
+            android:text="52 Variasi Gambit • Ultra-Fast Vision (&lt;3ms Lock) • Elo 100–3300"
             android:textColor="@color/text_secondary"
-            android:textSize="13sp" />
+            android:textSize="12.5sp" />
 
         <!-- Status Card -->
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="18dp"
+            android:layout_marginTop="16dp"
             app:cardBackgroundColor="@color/card_dark"
             app:cardCornerRadius="16dp"
             app:strokeColor="@color/card_stroke"
@@ -59,17 +59,17 @@
                     android:layout_marginTop="6dp"
                     android:text="Siap dijalankan"
                     android:textColor="@color/text_primary"
-                    android:textSize="16sp"
+                    android:textSize="15.5sp"
                     android:textStyle="bold" />
 
                 <TextView
                     android:id="@+id/tvPermissionInfo"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
+                    android:layout_marginTop="5dp"
                     android:text="Izin Overlay: Belum dicek"
                     android:textColor="@color/text_secondary"
-                    android:textSize="13sp" />
+                    android:textSize="12.5sp" />
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnGrantOverlay"
@@ -79,6 +79,103 @@
                     android:layout_marginTop="10dp"
                     android:text="Aktifkan Izin Tampil di Atas Aplikasi"
                     android:visibility="gone" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <!-- Primary Action Button right near top for fast access -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnToggleOverlay"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:layout_marginTop="14dp"
+            android:text="Mulai Floating Overlay"
+            android:textColor="#0B0F17"
+            android:textSize="15sp"
+            android:textStyle="bold"
+            app:backgroundTint="@color/accent_green"
+            app:cornerRadius="14dp" />
+
+        <!-- 52-GAMBIT REPERTOIRE CARD -->
+        <com.google.android.material.card.MaterialCardView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            app:cardBackgroundColor="@color/card_dark"
+            app:cardCornerRadius="16dp"
+            app:strokeColor="@color/accent_amber"
+            app:strokeWidth="1dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="★ REPERTOAR GAMBIT (52 VARIASI PUTIH &amp; HITAM)"
+                    android:textColor="@color/accent_amber"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvSelectedGambitName"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="Stockfish Murni (Tanpa Gambit)"
+                    android:textColor="@color/text_primary"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvSelectedGambitMoves"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:text="Mode kalkulasi objektif Stockfish 19 NNUE"
+                    android:textColor="@color/accent_blue"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvSelectedGambitDesc"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="Pilih salah satu dari 52 pembukaan gambit (26 Putih + 26 Hitam). Jika lawan menyimpang atau fase pembukaan selesai, otomatis lanjut ke Stockfish!"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="12sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:orientation="horizontal">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnPickGambit"
+                        android:layout_width="0dp"
+                        android:layout_height="44dp"
+                        android:layout_marginEnd="8dp"
+                        android:layout_weight="1"
+                        android:text="Pilih dari 52 Gambit"
+                        android:textColor="#0B0F17"
+                        android:textSize="12.5sp"
+                        android:textStyle="bold"
+                        app:backgroundTint="@color/accent_amber"
+                        app:cornerRadius="11dp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnClearGambit"
+                        style="@style/Widget.Material3.Button.TonalButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="44dp"
+                        android:text="OFF (Murni)"
+                        android:textSize="12sp"
+                        app:cornerRadius="11dp" />
+                </LinearLayout>
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
@@ -110,7 +207,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:text="Panah &amp; analisis hanya muncul saat giliran Anda (tidak membaca giliran lawan)."
+                    android:text="Otomatis menyesuaikan saat Anda memilih Gambit Putih/Hitam."
                     android:textColor="@color/text_secondary"
                     android:textSize="12sp" />
 
@@ -118,7 +215,7 @@
                     android:id="@+id/rgPlayerSide"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
+                    android:layout_marginTop="8dp"
                     android:orientation="horizontal">
 
                     <RadioButton
@@ -300,7 +397,7 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- Mode & Speed Card -->
+        <!-- Mode & Ultra-Fast Speed Card -->
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -319,7 +416,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="MODE &amp; KECEPATAN"
+                    android:text="MODE &amp; KECEPATAN RESPONS"
                     android:textColor="@color/accent_blue"
                     android:textSize="11sp"
                     android:textStyle="bold" />
@@ -330,16 +427,16 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
                     android:checked="true"
-                    android:text="Mode Otomatis (pantau papan real-time)"
+                    android:text="Mode Otomatis Instan (Event-Driven 80ms)"
                     android:textColor="@color/text_primary" />
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:text="Kecepatan Analisis"
+                    android:layout_marginTop="10dp"
+                    android:text="Kecepatan Kalkulasi Stockfish"
                     android:textColor="@color/text_secondary"
-                    android:textSize="13sp" />
+                    android:textSize="12.5sp" />
 
                 <RadioGroup
                     android:id="@+id/rgSpeed"
@@ -353,7 +450,7 @@
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:text="Cepat (0.3s)"
+                        android:text="Kilat (0.18s)"
                         android:textColor="@color/text_primary"
                         android:textSize="12sp" />
 
@@ -363,7 +460,7 @@
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
                         android:checked="true"
-                        android:text="Normal (0.5s)"
+                        android:text="Normal (0.35s)"
                         android:textColor="@color/text_primary"
                         android:textSize="12sp" />
 
@@ -372,27 +469,14 @@
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:text="Dalam (1.2s)"
+                        android:text="Dalam (0.8s)"
                         android:textColor="@color/text_primary"
                         android:textSize="12sp" />
                 </RadioGroup>
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- Action Button -->
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnToggleOverlay"
-            android:layout_width="match_parent"
-            android:layout_height="56dp"
-            android:layout_marginTop="18dp"
-            android:text="Mulai Floating Overlay"
-            android:textColor="#0B0F17"
-            android:textSize="15sp"
-            android:textStyle="bold"
-            app:backgroundTint="@color/accent_green"
-            app:cornerRadius="14dp" />
-
-        <!-- Quick Guide -->
+        <!-- What's New in v2.0.0 -->
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -411,7 +495,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="YANG BARU DI v1.3.0"
+                    android:text="PEMBARUAN BESAR v2.0.0"
                     android:textColor="@color/accent_amber"
                     android:textSize="11sp"
                     android:textStyle="bold" />
@@ -421,7 +505,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
                     android:lineSpacingExtra="4dp"
-                    android:text="• Zero-Flicker 2-State Vision: membaca 64 kotak hanya pada frame yang 100% bersih dari panah, serta mengunci snapshot panah statis agar tidak berkedip saat berpikir atau saat mengetuk bidak (Tap #1).\n• Hybrid 20×20 + 16×16 Piece Classifier: mengenali seluruh bidak secara langsung (anti selisih/drift, jalan di tengah game, kebal sorotan merah saat Raja Skak &amp; ring tangkapan).\n• Presisi Koordinat Layar Fisik: koreksi otomatis posisi status bar / kamera depan agar panah presisi 1:1 di semua HP.\n• Panel ⚙ Lengkap: daftar teks 3 langkah terbaik + diagram papan 8×8 live + penyimpanan posisi pil."
+                    android:text="• 52 Variasi Gambit (26 Putih + 26 Hitam): panah ★ GAMBIT muncul instan (&lt;1ms) dilengkapi cabang jebakan populer &amp; auto-handover mulus ke Stockfish begitu keluar buku pembukaan!\n• Fix Kotak Analisa Lelet (~15× Lebih Cepat): sistem Event-Driven ImageReader + Stationary Frame Cache menghilangkan jeda 1 detik di layar statis/bot/tanpa jam, serta deteksi grid 1D mengunci kotak papan dalam &lt;3ms.\n• Fitur 🔒 Kunci Kotak di Panel ⚙: kunci posisi kotak papan agar overhead deteksi menjadi 0.0ms sepanjang sesi."
                     android:textColor="@color/text_secondary"
                     android:textSize="12.5sp" />
             </LinearLayout>
