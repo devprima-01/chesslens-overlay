@@ -15,7 +15,7 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="ChessLens Overlay v2.0"
+            android:text="ChessLens Overlay v2.1"
             android:textColor="@color/text_primary"
             android:textSize="25sp"
             android:textStyle="bold" />
@@ -24,7 +24,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="52 Variasi Gambit • Ultra-Fast Vision (&lt;3ms Lock) • Elo 100–3300"
+            android:text="Mode Mikhail Tal 🔥 • 56 Variasi Gambit (+ Alien Gambit) • Elo 100–3300"
             android:textColor="@color/text_secondary"
             android:textSize="12.5sp" />
 
@@ -95,7 +95,82 @@
             app:backgroundTint="@color/accent_green"
             app:cornerRadius="14dp" />
 
-        <!-- 52-GAMBIT REPERTOIRE CARD -->
+        <!-- MIKHAIL TAL PLAYSTYLE MODE CARD -->
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/cardPlayStyle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            app:cardBackgroundColor="@color/card_dark"
+            app:cardCornerRadius="16dp"
+            app:strokeColor="@color/accent_tal"
+            app:strokeWidth="1.5dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="🔥 MODE GAYA BERMAIN (PLAYSTYLE ENGINE)"
+                    android:textColor="@color/accent_tal"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+
+                <RadioGroup
+                    android:id="@+id/rgPlayStyle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="vertical">
+
+                    <RadioButton
+                        android:id="@+id/rbStyleNormal"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:checked="true"
+                        android:text="Stockfish Objektif (Aman, Solid &amp; Akurasi Maksimal)"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13.5sp"
+                        android:textStyle="bold" />
+
+                    <RadioButton
+                        android:id="@+id/rbStyleTal"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="🔥 Mode Mikhail Tal (Agresif, Skak &amp; Pengorbanan)"
+                        android:textColor="@color/accent_tal"
+                        android:textSize="13.5sp"
+                        android:textStyle="bold" />
+                </RadioGroup>
+
+                <TextView
+                    android:id="@+id/tvPlayStyleDesc"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="Pilih 🔥 Mode Mikhail Tal agar engine otomatis mencari pengorbanan bidak tajam, badai pion, dan serangan ke Raja lawan (dengan pengaman anti-blunder + cadangan langkah aman di #2)!"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="12sp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnQuickAlienGambit"
+                    style="@style/Widget.Material3.Button.TonalButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="42dp"
+                    android:layout_marginTop="10dp"
+                    android:text="👽 Aktifkan Paket Alien Gambit (Nxf7!!) + Mode Mikhail Tal"
+                    android:textSize="12sp"
+                    android:textStyle="bold"
+                    app:cornerRadius="11dp" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <!-- 56-GAMBIT REPERTOIRE CARD -->
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -114,7 +189,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="★ REPERTOAR GAMBIT (52 VARIASI PUTIH &amp; HITAM)"
+                    android:text="★ REPERTOAR GAMBIT (56 VARIASI • TERMASUK ALIEN GAMBIT)"
                     android:textColor="@color/accent_amber"
                     android:textSize="11sp"
                     android:textStyle="bold" />
@@ -144,7 +219,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:text="Pilih salah satu dari 52 pembukaan gambit (26 Putih + 26 Hitam). Jika lawan menyimpang atau fase pembukaan selesai, otomatis lanjut ke Stockfish!"
+                    android:text="Pilih salah satu dari 56 pembukaan gambit (28 Putih + 28 Hitam). Jika lawan menyimpang atau fase pembukaan selesai, otomatis lanjut ke Stockfish!"
                     android:textColor="@color/text_secondary"
                     android:textSize="12sp" />
 
@@ -160,7 +235,7 @@
                         android:layout_height="44dp"
                         android:layout_marginEnd="8dp"
                         android:layout_weight="1"
-                        android:text="Pilih dari 52 Gambit"
+                        android:text="Pilih dari 56 Gambit"
                         android:textColor="#0B0F17"
                         android:textSize="12.5sp"
                         android:textStyle="bold"
@@ -172,7 +247,7 @@
                         style="@style/Widget.Material3.Button.TonalButton"
                         android:layout_width="wrap_content"
                         android:layout_height="44dp"
-                        android:text="OFF (Murni)"
+                        android:text="OFF (Auto)"
                         android:textSize="12sp"
                         app:cornerRadius="11dp" />
                 </LinearLayout>
@@ -476,7 +551,7 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- What's New in v2.0.0 -->
+        <!-- What's New in v2.1.0 -->
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -495,8 +570,8 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="PEMBARUAN BESAR v2.0.0"
-                    android:textColor="@color/accent_amber"
+                    android:text="PEMBARUAN v2.1.0 (MIKHAIL TAL &amp; ALIEN GAMBIT)"
+                    android:textColor="@color/accent_tal"
                     android:textSize="11sp"
                     android:textStyle="bold" />
 
@@ -505,7 +580,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
                     android:lineSpacingExtra="4dp"
-                    android:text="• 52 Variasi Gambit (26 Putih + 26 Hitam): panah ★ GAMBIT muncul instan (&lt;1ms) dilengkapi cabang jebakan populer &amp; auto-handover mulus ke Stockfish begitu keluar buku pembukaan!\n• Fix Kotak Analisa Lelet (~15× Lebih Cepat): sistem Event-Driven ImageReader + Stationary Frame Cache menghilangkan jeda 1 detik di layar statis/bot/tanpa jam, serta deteksi grid 1D mengunci kotak papan dalam &lt;3ms.\n• Fitur 🔒 Kunci Kotak di Panel ⚙: kunci posisi kotak papan agar overhead deteksi menjadi 0.0ms sepanjang sesi."
+                    android:text="• 🔥 Mode Mikhail Tal (di Menu Utama &amp; Tombol TAL di Panel Melayang): mencari pengorbanan bidak terukur, skak agresif, dan serangan ke Raja lawan (#1 ★ TAL) dengan pengaman anti-blunder serta langkah objektif aman Stockfish di #2!\n• 👽 Alien Gambit &amp; Martian Gambit (Total 56 Variasi Gambit — 28 Putih + 28 Hitam): lengkap dengan pengorbanan viral 6.Nxf7!! &amp; 8.Nxe6!! serta Tal Modern Benoni.\n• Ultra-Fast Vision (&lt;3ms Board Lock + 🔒 Kunci Kotak): respons instan tanpa jeda di layar statis maupun permainan cepat."
                     android:textColor="@color/text_secondary"
                     android:textSize="12.5sp" />
             </LinearLayout>

@@ -1,17 +1,18 @@
-# ChessLens Overlay v2.0 (Android)
+# ChessLens Overlay v2.1 (Android)
 
-Aplikasi floating overlay Android untuk analisis catur instan di Chrome, Brave, atau aplikasi catur 2D lainnya — kini dilengkapi **52 Variasi Pembukaan Gambit (26 Putih + 26 Hitam)**, mesin penglihatan **Ultra-Fast 64-Square Vision (<3ms Board Lock)**, dan **Stockfish 19 NNUE** offline dengan pengaturan **Elo 100 – 3300**.
+Aplikasi floating overlay Android untuk analisis & pembelajaran catur instan di Chrome, Brave, atau aplikasi catur 2D lainnya — kini dilengkapi **🔥 Mode Mikhail Tal (Playstyle Engine)**, **56 Variasi Pembukaan Gambit (28 Putih + 28 Hitam, termasuk 👽 Alien Gambit & Martian Gambit)**, mesin penglihatan **Ultra-Fast 64-Square Vision (<3ms Board Lock)**, dan **Stockfish 19 NNUE** offline dengan pengaturan **Elo 100 – 3300**.
 
-## Pembaruan Besar v2.0.0
-1. **Repertoar 52 Variasi Gambit (`GambitBook`)**:
-   - **26 Gambit Putih**: *Queen's Gambit*, *King's Gambit*, *Evans Gambit*, *Danish Gambit*, *Vienna Gambit*, *Smith-Morra*, *Scotch Gambit*, *Göring*, *Fried Liver*, *Halloween*, *Blackmar-Diemer*, *Urusov*, *Nakhmanson*, *Italian Gambit*, *Max Lange*, *Muzio*, *Bishop's Gambit*, *Cochrane*, *Boden-Kieseritzky*, *Sicilian Wing*, *Milner-Barry*, *Caro-Kann Fantasy*, *Tal/Caveman*, *Leonhardt Scandi*, *Staunton*, dan *Catalan Gambit*.
-   - **26 Gambit Hitam**: *Stafford Gambit*, *Englund Gambit*, *Budapest*, *Fajarowicz*, *Albin Countergambit*, *Benko*, *Blumenfeld*, *Traxler Counterattack*, *Rousseau*, *Blackburne Shilling*, *Elephant*, *Latvian*, *Colorado*, *Schliemann/Jaenisch*, *Marshall Attack*, *Icelandic-Palme*, *Portuguese Scandi*, *Kloosterboer Scandi*, *Alekhine Krejcik*, *Anti-London Steinitz*, *Charlick*, *Von Hennig-Schara*, *Noteboom*, *From's Gambit*, *Calabrese*, dan *Rubinstein Countergambit*.
-   - **Hybrid Auto-Handover**: Saat posisi berada di jalur gambit, panah **`★ GAMBIT`** muncul instan (`< 1 ms`) sebagai rekomendasi `#1` didampingi `#2` & `#3` dari Stockfish. Begitu lawan menyimpang atau pembukaan selesai, sistem otomatis menyerahkan kendali penuh ke Stockfish!
-2. **Ultra-Fast Board Lock & Respons Instan (Fix Kotak Analisa Lelet)**:
-   - **Event-Driven `OnImageAvailableListener` + Stationary Frame Cache (`80 ms`)**: Menghilangkan jeda 1 detik pada Android `VirtualDisplay` saat layar statis (di antara detak jam, lawan Bot, atau game tanpa waktu).
-   - **Zero-Bitmap `ByteBuffer` Reader**: Membaca piksel `RGBA_8888` langsung ke *double-buffer* tanpa alokasi `Bitmap`.
-   - **1D Separable Grid Snapper (`< 3 ms`) + Tombol `🔒 Kunci` di Panel `⚙`**: Mengunci kotak 8×8 hingga 15× lebih cepat, dengan opsi kunci posisi (`0.0 ms` overhead).
+## Pembaruan v2.1.0 (Mikhail Tal Mode & Alien Gambit)
+1. **🔥 Menu Mode Mikhail Tal (`PlayStyleMode.MIKHAIL_TAL` & `TalStyleEvaluator`)**:
+   - Dapat diaktifkan langsung dari **Menu Utama aplikasi** maupun **1-ketukan tombol `TAL`** di kapsul melayang & panel `⚙`.
+   - **Fase Pembukaan**: Jika tidak ada 1 gambit tunggal yang dikunci, otomatis mengarahkan pembukaan ke repertoar tajam Mikhail Tal sesuai pertahanan lawan (*Alien Gambit*, *Tal Caro-Kann*, *Smith-Morra*, *Evans Gambit*, *Nakhmanson*, *Traxler Counterattack*, *Stafford*, *Tal Modern Benoni*, dll).
+   - **Fase Middlegame (`TalStyleEvaluator`)**: Membuka pencarian `MultiPV 6+` pada Stockfish 19 NNUE lalu memprioritaskan **pengorbanan bidak terukur**, **skak agresif**, **badai pion**, dan **serangan ke lingkar Raja lawan** (`#1 ★ TAL`), sekaligus menghindari pertukaran Menteri pasif — dilengkapi **pengaman Anti-Blunder** serta tetap menampilkan langkah objektif aman Stockfish di `#2`!
+2. **👽 Alien Gambit, Martian Gambit & 56 Variasi Gambit (`GambitBook`)**:
+   - **28 Gambit Putih**: Ditambah **Alien Gambit (`1.e4 c6 2.d4 d5 3.Nc3 dxe4 4.Nxe4 Nf6 5.Ng5 h6 6.Nxf7!!`)** beserta jebakan `8.Nxe6!!` dan **Martian Gambit (Alien vs French `1...e6`)**.
+   - **28 Gambit Hitam**: Ditambah **Tal Modern Benoni Attack** dan **Alien / Oh-No-My-Queen Trap (`Nxe4!!`)**.
+3. **Ultra-Fast Board Lock (`< 3 ms`) & `🔒 Kunci Kotak`**:
+   - Event-driven `OnImageAvailableListener` + `80 ms` Stationary Frame Cache + Zero-Bitmap `ByteBuffer` reader.
 
-## Unduh APK Terbaru (v2.0.0)
-- **[Unduh ChessLens-Stockfish19-v2.0.apk (~84 MB)](https://github.com/devprima-01/chesslens-overlay/raw/main/releases/ChessLens-Stockfish19-v2.0.apk)** — Versi penuh **v2.0.0** dengan **52 Gambit + Stockfish 19 NNUE** (Android 8.0+ ARM64).
-- **[Halaman Releases v2.0.0](https://github.com/devprima-01/chesslens-overlay/releases/tag/v2.0.0)**
+## Unduh APK Terbaru (v2.1.0)
+- **[Unduh ChessLens-Stockfish19-v2.1.apk (~84 MB)](https://github.com/devprima-01/chesslens-overlay/raw/main/releases/ChessLens-Stockfish19-v2.1.apk)** — Versi penuh **v2.1.0** dengan **Mode Mikhail Tal + Alien Gambit + 56 Gambit + Stockfish 19 NNUE** (Android 8.0+ ARM64).
+- **[Halaman Releases v2.1.0](https://github.com/devprima-01/chesslens-overlay/releases/tag/v2.1.0)**

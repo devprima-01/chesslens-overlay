@@ -38,6 +38,7 @@ import com.chesslens.overlay.gambit.GambitDefinition
 import com.chesslens.overlay.service.OverlayMonitorService
 import com.chesslens.overlay.service.OverlayServiceState
 import com.chesslens.overlay.service.OverlaySettings
+import com.chesslens.overlay.service.PlayStyleMode
 import com.chesslens.overlay.service.PlayerSideMode
 import kotlinx.coroutines.launch
 
@@ -73,13 +74,15 @@ class MainActivity : AppCompatActivity() {
                 putExtra(OverlayMonitorService.EXTRA_TARGET_ELO, selectedElo())
                 putExtra(OverlayMonitorService.EXTRA_PLAYER_SIDE, selectedPlayerSide().name)
                 putExtra(OverlayMonitorService.EXTRA_GAMBIT_ID, selectedGambitId)
+                putExtra(OverlayMonitorService.EXTRA_PLAY_STYLE, selectedPlayStyle().name)
             }
             ContextCompat.startForegroundService(this, serviceIntent)
-            Toast.makeText(
-                this,
-                "ChessLens v2.0 aktif! Buka papan catur di Chrome atau Brave.",
-                Toast.LENGTH_LONG
-            ).show()
+            val styleMsg = if (selectedPlayStyle() == PlayStyleMode.MIKHAIL_TAL) {
+                "🔥 ChessLens v2.1 (Mode Mikhail Tal) aktif!"
+            } else {
+                "ChessLens v2.1 aktif! Buka papan catur di Chrome atau Brave."
+            }
+            Toast.makeText(this, styleMsg, Toast.LENGTH_LONG).show()
             moveTaskToBack(true)
         } else {
             Toast.makeText(this, "Izin tangkapan layar dibatalkan.", Toast.LENGTH_SHORT).show()
@@ -97,10 +100,11 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             OverlayServiceState.status.collect { status ->
                 isServiceRunning = status.running
+                val talBadge = if (status.playStyle == PlayStyleMode.MIKHAIL_TAL) " • 🔥 Tal" else ""
                 binding.tvStatus.text = if (status.running) {
-                    "Aktif • ${status.summary} (Elo ${status.elo})"
+                    "Aktif • ${status.summary} (Elo ${status.elo}$talBadge)"
                 } else {
-                    "Siap dijalankan (${status.engineName})"
+                    "Siap dijalankan (${status.engineName}$talBadge)"
                 }
                 binding.btnToggleOverlay.text = if (status.running) {
                     "Hentikan Floating Overlay"
@@ -129,10 +133,20 @@ class MainActivity : AppCompatActivity() {
                         binding.rgPlayerSide.check(targetRb)
                     }
 
+                    val targetStyleRb = if (status.playStyle == PlayStyleMode.MIKHAIL_TAL) {
+                        R.id.rbStyleTal
+                    } else {
+                        R.id.rbStyleNormal
+                    }
+                    if (binding.rgPlayStyle.checkedRadioButtonId != targetStyleRb) {
+                        binding.rgPlayStyle.check(targetStyleRb)
+                    }
+                    updatePlayStyleCardUi()
+
                     if (selectedGambitId != status.gambitId) {
                         selectedGambitId = status.gambitId
-                        updateGambitCardUi()
                     }
+                    updateGambitCardUi()
                     suppressingUiSync = false
                 }
             }
@@ -154,6 +168,33 @@ class MainActivity : AppCompatActivity() {
             } else {
                 startOverlayFlow()
             }
+        }
+
+        binding.rgPlayStyle.setOnCheckedChangeListener { _, _ ->
+            updatePlayStyleCardUi()
+            updateGambitCardUi()
+            if (!suppressingUiSync) {
+                savePreferences()
+                pushLiveSettingsIfRunning()
+            }
+        }
+
+        binding.btnQuickAlienGambit.setOnClickListener {
+            suppressingUiSync = true
+            binding.rgPlayStyle.check(R.id.rbStyleTal)
+            selectedGambitId = "alien_gambit"
+            binding.rgPlayerSide.check(R.id.rbSideWhite)
+            suppressingUiSync = false
+
+            updatePlayStyleCardUi()
+            updateGambitCardUi()
+            savePreferences()
+            pushLiveSettingsIfRunning()
+            Toast.makeText(
+                this,
+                "👽🔥 Alien Gambit (6.Nxf7!!) + Mode Mikhail Tal aktif!",
+                Toast.LENGTH_SHORT
+            ).show()
         }
 
         binding.btnPickGambit.setOnClickListener {
@@ -205,7 +246,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Interactive dark-mode dialog with live search + All(52)/White(26)/Black(26) filter tabs.
+     * Interactive dark-mode dialog with live search + All(56)/White(28)/Black(28) filter tabs.
      */
     private fun showSearchableGambitPickerDialog() {
         var colorFilter: PieceColor? = null
@@ -217,8 +258,12 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.rgb(16, 22, 33))
         }
 
+        val totalCount = GambitBook.allGambits.size
+        val whiteCount = GambitBook.forColor(PieceColor.WHITE).size
+        val blackCount = GambitBook.forColor(PieceColor.BLACK).size
+
         val title = TextView(this).apply {
-            text = "Pilih Pembukaan Gambit (52 Variasi)"
+            text = "Pilih Pembukaan Gambit ($totalCount Variasi)"
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
@@ -226,7 +271,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(title)
 
         val searchInput = EditText(this).apply {
-            hint = "Cari gambit (misal: Stafford, Queen, Danish, Sicilian)..."
+            hint = "Cari gambit (misal: Alien, Tal, Stafford, Morra, Evans)..."
             setHintTextColor(Color.rgb(120, 135, 155))
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
@@ -244,7 +289,7 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(searchInput)
 
-        // Filter tabs row: Semua (52) | Putih (26) | Hitam (26)
+        // Filter tabs row: Semua (56) | Putih (28) | Hitam (28)
         val tabRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -255,10 +300,6 @@ class MainActivity : AppCompatActivity() {
                 bottomMargin = dp(8)
             }
         }
-
-        val whiteCount = GambitBook.forColor(PieceColor.WHITE).size
-        val blackCount = GambitBook.forColor(PieceColor.BLACK).size
-        val totalCount = GambitBook.allGambits.size
 
         val tabAll = makeFilterTab("Semua ($totalCount)", active = true)
         val tabWhite = makeFilterTab("Putih ($whiteCount)", active = false)
@@ -336,7 +377,7 @@ class MainActivity : AppCompatActivity() {
                     text = item.signature
                     setTextColor(Color.rgb(41, 182, 246))
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                    typeface = Typeface.MONOSPACE
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                     setPadding(0, dp(3), 0, dp(2))
                 }
                 card.addView(sigTv)
@@ -387,7 +428,7 @@ class MainActivity : AppCompatActivity() {
         dialog = AlertDialog.Builder(this)
             .setView(root)
             .setNegativeButton("Tutup", null)
-            .setNeutralButton("Matikan Gambit (OFF)") { _, _ ->
+            .setNeutralButton("Gambit OFF (Auto)") { _, _ ->
                 selectedGambitId = GambitBook.NONE_ID
                 updateGambitCardUi()
                 savePreferences()
@@ -413,20 +454,41 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, "★ ${gambit.name} aktif ($colorLabel)", Toast.LENGTH_SHORT).show()
     }
 
+    private fun updatePlayStyleCardUi() {
+        val isTal = selectedPlayStyle() == PlayStyleMode.MIKHAIL_TAL
+        val strokeColor = ContextCompat.getColor(
+            this,
+            if (isTal) R.color.accent_tal else R.color.card_stroke
+        )
+        binding.cardPlayStyle.strokeColor = strokeColor
+        binding.tvPlayStyleDesc.text = if (isTal) {
+            "🔥 MODE MIKHAIL TAL AKTIF: Pembukaan otomatis diarahkan ke gambit tajam Tal (Alien, Smith-Morra, Evans, Traxler, Benoni), lalu di middlegame engine mencari pengorbanan bidak & serangan Raja lawan (#1 ★ TAL) sambil tetap menampilkan langkah objektif aman di #2!"
+        } else {
+            "Mode Objektif Stockfish 19 NNUE: Mengutamakan akurasi tertinggi & langkah paling solid. Aktifkan 🔥 Mode Mikhail Tal di atas jika ingin bermain agresif penuh pengorbanan!"
+        }
+    }
+
     private fun updateGambitCardUi() {
         val g = GambitBook.findById(selectedGambitId)
+        val isTal = selectedPlayStyle() == PlayStyleMode.MIKHAIL_TAL
         if (g != null) {
             val sideTag = if (g.color == PieceColor.WHITE) "PUTIH" else "HITAM"
             binding.tvSelectedGambitName.text = "★ ${g.name} [$sideTag]"
             binding.tvSelectedGambitName.setTextColor(ContextCompat.getColor(this, R.color.accent_green))
             binding.tvSelectedGambitMoves.text = g.signature
             binding.tvSelectedGambitDesc.text = g.description
+        } else if (isTal) {
+            binding.tvSelectedGambitName.text = "🔥 Repertoar Otomatis Mikhail Tal"
+            binding.tvSelectedGambitName.setTextColor(ContextCompat.getColor(this, R.color.accent_tal))
+            binding.tvSelectedGambitMoves.text = "Alien • Smith-Morra • Evans • Traxler • Stafford • Benoni"
+            binding.tvSelectedGambitDesc.text =
+                "Karena Mode Mikhail Tal aktif & tidak ada 1 gambit tunggal yang dikunci, pembukaan otomatis memilih gambit favorit Tal sesuai pertahanan lawan! Anda tetap bisa mengunci 1 dari 56 gambit di bawah."
         } else {
             binding.tvSelectedGambitName.text = "Stockfish Murni (Tanpa Gambit)"
             binding.tvSelectedGambitName.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
             binding.tvSelectedGambitMoves.text = "Mode kalkulasi objektif Stockfish 19 NNUE"
             binding.tvSelectedGambitDesc.text =
-                "Pilih salah satu dari 52 pembukaan gambit (26 Putih + 26 Hitam). Jika lawan menyimpang atau pembukaan selesai, otomatis lanjut ke Stockfish!"
+                "Pilih salah satu dari 56 pembukaan gambit (28 Putih + 28 Hitam, termasuk Alien Gambit!). Jika lawan menyimpang atau pembukaan selesai, otomatis lanjut ke Stockfish!"
         }
     }
 
@@ -475,6 +537,12 @@ class MainActivity : AppCompatActivity() {
         }
         binding.rgPlayerSide.check(sideId)
 
+        val styleId = when (OverlaySettings.getPlayStyle(this)) {
+            PlayStyleMode.MIKHAIL_TAL -> R.id.rbStyleTal
+            PlayStyleMode.NORMAL -> R.id.rbStyleNormal
+        }
+        binding.rgPlayStyle.check(styleId)
+
         val speedId = when (OverlaySettings.getMoveTimeMs(this)) {
             in 1..220 -> R.id.rbFast
             in 600..5000 -> R.id.rbDeep
@@ -483,6 +551,7 @@ class MainActivity : AppCompatActivity() {
         binding.rgSpeed.check(speedId)
 
         selectedGambitId = OverlaySettings.getGambitId(this)
+        updatePlayStyleCardUi()
         updateGambitCardUi()
         suppressingUiSync = false
     }
@@ -493,6 +562,7 @@ class MainActivity : AppCompatActivity() {
         OverlaySettings.setTargetElo(this, selectedElo())
         OverlaySettings.setPlayerSide(this, selectedPlayerSide())
         OverlaySettings.setGambitId(this, selectedGambitId)
+        OverlaySettings.setPlayStyle(this, selectedPlayStyle())
     }
 
     private fun pushLiveSettingsIfRunning() {
@@ -504,6 +574,7 @@ class MainActivity : AppCompatActivity() {
             putExtra(OverlayMonitorService.EXTRA_TARGET_ELO, selectedElo())
             putExtra(OverlayMonitorService.EXTRA_PLAYER_SIDE, selectedPlayerSide().name)
             putExtra(OverlayMonitorService.EXTRA_GAMBIT_ID, selectedGambitId)
+            putExtra(OverlayMonitorService.EXTRA_PLAY_STYLE, selectedPlayStyle().name)
         }
         startService(intent)
     }
@@ -560,6 +631,11 @@ class MainActivity : AppCompatActivity() {
         R.id.rbSideWhite -> PlayerSideMode.WHITE
         R.id.rbSideBlack -> PlayerSideMode.BLACK
         else -> PlayerSideMode.AUTO
+    }
+
+    private fun selectedPlayStyle(): PlayStyleMode = when (binding.rgPlayStyle.checkedRadioButtonId) {
+        R.id.rbStyleTal -> PlayStyleMode.MIKHAIL_TAL
+        else -> PlayStyleMode.NORMAL
     }
 
     private fun selectedMoveTimeMs(): Int = when (binding.rgSpeed.checkedRadioButtonId) {

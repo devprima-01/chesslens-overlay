@@ -355,8 +355,36 @@ object GambitBook {
                 "d2d4 g8f6 c2c4 e7e6 g2g3 d7d5 f1g2 d5xc4 g1f3 f8e7 e1g1 e8g8 d1c2 a7a6 a2a4"
             )
         ),
+        GambitDefinition(
+            id = "alien_gambit",
+            name = "Alien Gambit (Caro-Kann)",
+            color = PieceColor.WHITE,
+            signature = "1.e4 c6 2.d4 d5 3.Nc3 dxe4 4.Nxe4 Nf6 5.Ng5 h6 6.Nxf7!!",
+            description = "Gambit viral Witty Alien! Korbankan Kuda di f7 untuk menyeret Raja Hitam keluar!",
+            lines = listOf(
+                // Main Alien Gambit 5...h6 6.Nxf7!! Kxf7
+                "e2e4 c7c6 d2d4 d7d5 b1c3 d5xe4 c3xe4 g8f6 e4g5 h7h6 g5xf7 e8xf7 g1f3 b8d7 f1d3 e7e6 d1e2 f8d6 e1g1",
+                // Vs 4...Nd7 -> 5.Ng5 Ngf6 6.Bd3 e6 7.N1f3 h6 8.Nxe6!! (Smothered Queen/Mate Trap!)
+                "e2e4 c7c6 d2d4 d7d5 b1c3 d5xe4 c3xe4 b8d7 e4g5 g8f6 f1d3 e7e6 g1f3 h7h6 g5xe6 d8e7 e1g1 f7xe6 d3g6 e8d8",
+                // Vs 4...Bf5 Classical Caro-Kann -> Ng3 Bg6 h4 h6 Nf3 Nd7 h5
+                "e2e4 c7c6 d2d4 d7d5 b1c3 d5xe4 c3xe4 c8f5 e4g3 f5g6 h2h4 h7h6 g1f3 b8d7 h4h5 g6h7 f1d3"
+            )
+        ),
+        GambitDefinition(
+            id = "martian_gambit",
+            name = "Martian Gambit (Alien vs French)",
+            color = PieceColor.WHITE,
+            signature = "1.e4 e6 2.d4 d5 3.Nc3 dxe4 4.Nxe4 Nf6 5.Ng5 h6 6.Nxf7!!",
+            description = "Kembaran Alien Gambit melawan Pertahanan Prancis (1...e6) dengan pengorbanan Nxf7!!",
+            lines = listOf(
+                // Rubinstein French -> Alien Nxf7!!
+                "e2e4 e7e6 d2d4 d7d5 b1c3 d5xe4 c3xe4 g8f6 e4g5 h7h6 g5xf7 e8xf7 g1f3 f8d6 f1d3 h8f8 d1e2 f7g8",
+                // Vs 3...Nf6 Classical French -> Bg5 Be7 Bxf6 Bxf6 Nf3 followed by Qd2 & O-O-O attack
+                "e2e4 e7e6 d2d4 d7d5 b1c3 g8f6 c1g5 f8e7 e4e5 f6d7 h2h4 e7xg5 h4xg5 d8xg5 g1h3 g5e7 h3f4"
+            )
+        ),
 
-        // ==================== 26 GAMBIT HITAM (BLACK) ====================
+        // ==================== 28 GAMBIT HITAM (BLACK) ====================
         GambitDefinition(
             id = "stafford_gambit",
             name = "Stafford Gambit",
@@ -647,7 +675,64 @@ object GambitBook {
             lines = listOf(
                 "e2e4 e7e5 g1f3 b8c6 b1c3 g8f6 f1b5 c6d4 f3xe5 d8e7 e5f3 d4xb5 c3xb5 e7xe4 d1e2 e4xe2 e1xe2 f6d5"
             )
+        ),
+        GambitDefinition(
+            id = "tal_modern_benoni",
+            name = "Tal Modern Benoni Attack",
+            color = PieceColor.BLACK,
+            signature = "1.d4 Nf6 2.c4 c5 3.d5 e6 4.Nc3 exd5 5.cxd5 d6",
+            description = "Senjata legendaris Mikhail Tal saat memegang Hitam! Gajah g7 & taktik lajur-e tajam.",
+            lines = listOf(
+                "d2d4 g8f6 c2c4 c7c5 d4d5 e7e6 b1c3 e6xd5 c4xd5 d7d6 e2e4 g7g6 g1f3 f8g7 f1e2 e8g8 e1g1 f8e8",
+                "d2d4 g8f6 c2c4 c7c5 d4d5 e7e6 g1f3 e6xd5 c4xd5 d7d6 b1c3 g7g6 e2e4 f8g7"
+            )
+        ),
+        GambitDefinition(
+            id = "alien_black_trap",
+            name = "Alien / Oh-No-My-Queen Trap",
+            color = PieceColor.BLACK,
+            signature = "1.e4 e5 2.Nf3 Nf6 3.Nxe5 Nc6 4.Nxc6 dxc6 5.d3 Bc5 6.Be2 Nxe4!!",
+            description = "Korbankan Menteri d8 ala Alien/Rosen dengan Nxe4!! & Bxf2+ skakmat mematikan!",
+            lines = listOf(
+                // Famous Nxe4!! Bxd8 Bxf2+ Kf1 Ng3# / Bg4!!
+                "e2e4 e7e5 g1f3 g8f6 f3xe5 b8c6 e5xc6 d7xc6 d2d3 f8c5 c1g5 f6xe4 g5xd8 c5xf2 e1e2 c8g4",
+                "e2e4 e7e5 g1f3 g8f6 f3xe5 b8c6 e5xc6 d7xc6 d2d3 f8c5 f1e2 f6xe4 d3xe4 d8h4 e1g1 c5d6"
+            )
         )
+    )
+
+    // Priority repertoire consulted automatically when Mikhail Tal Mode is ON and no single gambit is forced
+    private val talWhitePriorityIds = listOf(
+        "alien_gambit",
+        "caro_tal_caveman",
+        "smith_morra",
+        "martian_gambit",
+        "milner_barry",
+        "evans_gambit",
+        "nakhmanson_gambit",
+        "muzio_gambit",
+        "kings_gambit",
+        "danish_gambit",
+        "fried_liver",
+        "leonhardt_scandi",
+        "staunton_gambit",
+        "blackmar_diemer"
+    )
+
+    private val talBlackPriorityIds = listOf(
+        "traxler_counterattack",
+        "alien_black_trap",
+        "stafford_gambit",
+        "marshall_attack",
+        "schliemann_gambit",
+        "tal_modern_benoni",
+        "benko_gambit",
+        "albin_countergambit",
+        "budapest_gambit",
+        "anti_london_steinitz",
+        "portuguese_gambit",
+        "froms_gambit",
+        "calabrese_gambit"
     )
 
     private val gambitsById: Map<String, GambitDefinition> by lazy {
@@ -683,7 +768,6 @@ object GambitBook {
         val key = positionKey(fen)
         val uci = book[key] ?: return null
 
-        // Verify the book move is strictly legal in this exact ChessGame (e.g. castling rights intact)
         val legalMatch = game.generateLegalMoves().firstOrNull { it.toUci() == uci } ?: return null
         return GambitBookHit(
             gambit = gambit,
@@ -691,6 +775,23 @@ object GambitBook {
             from = legalMatch.from,
             to = legalMatch.to
         )
+    }
+
+    /**
+     * Automatic Mikhail Tal opening repertoire lookup when Tal Mode is active and no single
+     * specific gambit was locked. Picks Tal's sharpest gambit matching whatever defense is on board!
+     */
+    fun lookupTalRepertoireMove(fen: String): GambitBookHit? {
+        val game = ChessGame.fromFen(fen)
+        // On White's very first move (standard start), play Mikhail Tal's favorite 1.e4!
+        if (fen.startsWith("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w")) {
+            return lookupMove("kings_gambit", fen)
+        }
+        val pool = if (game.sideToMove == PieceColor.WHITE) talWhitePriorityIds else talBlackPriorityIds
+        for (id in pool) {
+            lookupMove(id, fen)?.let { return it }
+        }
+        return null
     }
 
     /**

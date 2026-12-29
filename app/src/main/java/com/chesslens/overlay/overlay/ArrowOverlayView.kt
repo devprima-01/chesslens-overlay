@@ -139,13 +139,19 @@ class ArrowOverlayView(context: Context) : View(context) {
         val (cx, cy) = squareCenter(b, best.from)
         val inset = b.cellSize * 0.42f
         val rect = RectF(cx - inset, cy - inset, cx + inset, cy + inset)
-        originRingPaint.color = if (best.isGambitBook) Color.rgb(210, 40, 255) else Color.rgb(0, 232, 126)
+        val specialHighlight = best.isGambitBook || best.isTalMove
+        originRingPaint.color = if (specialHighlight) Color.rgb(210, 40, 255) else Color.rgb(0, 232, 126)
         canvas.drawRoundRect(rect, 10f, 10f, originRingPaint)
 
-        if (best.isGambitBook) {
+        if (specialHighlight) {
             val inner = inset - 5f
             if (inner > 6f) {
                 val innerRect = RectF(cx - inner, cy - inner, cx + inner, cy + inner)
+                gambitInnerRingPaint.color = if (best.isTalMove && !best.isGambitBook) {
+                    Color.rgb(0, 232, 126)
+                } else {
+                    Color.rgb(0, 176, 255)
+                }
                 canvas.drawRoundRect(innerRect, 8f, 8f, gambitInnerRingPaint)
             }
         }
@@ -268,8 +274,11 @@ class ArrowOverlayView(context: Context) : View(context) {
         }
         canvas.drawPath(headPath, headPaint)
 
+        // Monochrome symbols only (no color emojis on board canvas!) to preserve 100% chroma-key purity
         val badgeText = when {
+            move.isGambitBook && move.isTalMove -> "★ TAL ${move.winPercent}%"
             move.isGambitBook -> "★ GAMBIT ${move.winPercent}%"
+            move.isTalMove -> "★ TAL ${move.winPercent}% (${move.evalLabel})"
             move.rank == 1 -> "#1 ${move.winPercent}% (${move.evalLabel})"
             else -> "#${move.rank} ${move.winPercent}%"
         }
@@ -299,7 +308,7 @@ class ArrowOverlayView(context: Context) : View(context) {
         }
         placedBadges.add(rect)
 
-        badgeBorderPaint.color = if (move.isGambitBook) Color.rgb(210, 40, 255) else color
+        badgeBorderPaint.color = if (move.isGambitBook || move.isTalMove) Color.rgb(210, 40, 255) else color
         canvas.drawRoundRect(rect, 11f, 11f, badgeBgPaint)
         canvas.drawRoundRect(rect, 11f, 11f, badgeBorderPaint)
         val textY = badgeCy - (fm.ascent + fm.descent) / 2f

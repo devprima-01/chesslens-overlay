@@ -21,6 +21,21 @@ enum class PlayerSideMode(val shortLabel: String, val displayLabel: String) {
     }
 }
 
+enum class PlayStyleMode(val shortLabel: String, val displayLabel: String) {
+    NORMAL("NORMAL", "Objektif (Stockfish)"),
+    MIKHAIL_TAL("🔥 TAL", "🔥 Mikhail Tal");
+
+    fun next(): PlayStyleMode = when (this) {
+        NORMAL -> MIKHAIL_TAL
+        MIKHAIL_TAL -> NORMAL
+    }
+
+    companion object {
+        fun fromName(name: String?): PlayStyleMode =
+            entries.firstOrNull { it.name == name } ?: NORMAL
+    }
+}
+
 object OverlaySettings {
     private const val PREFS = "chesslens_prefs"
     private const val KEY_AUTO_MODE = "auto_mode"
@@ -28,6 +43,7 @@ object OverlaySettings {
     private const val KEY_TARGET_ELO = "target_elo"
     private const val KEY_PLAYER_SIDE = "player_side"
     private const val KEY_GAMBIT_ID = "gambit_id"
+    private const val KEY_PLAY_STYLE = "play_style"
     private const val KEY_LOCK_BOX = "lock_box"
     private const val KEY_PILL_X = "pill_x"
     private const val KEY_PILL_Y = "pill_y"
@@ -79,6 +95,17 @@ object OverlaySettings {
     fun setGambitId(context: Context, gambitId: String) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString(KEY_GAMBIT_ID, gambitId)
+            .apply()
+    }
+
+    fun getPlayStyle(context: Context): PlayStyleMode = PlayStyleMode.fromName(
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_PLAY_STYLE, PlayStyleMode.NORMAL.name)
+    )
+
+    fun setPlayStyle(context: Context, style: PlayStyleMode) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_PLAY_STYLE, style.name)
             .apply()
     }
 

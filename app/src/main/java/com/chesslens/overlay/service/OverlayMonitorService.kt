@@ -62,7 +62,8 @@ data class OverlayStatus(
     val summary: String = "Belum aktif",
     val elo: Int = EloProfile.DEFAULT_ELO,
     val playerSide: PlayerSideMode = PlayerSideMode.AUTO,
-    val gambitId: String = GambitBook.NONE_ID
+    val gambitId: String = GambitBook.NONE_ID,
+    val playStyle: PlayStyleMode = PlayStyleMode.NORMAL
 )
 
 object OverlayServiceState {
@@ -75,11 +76,11 @@ object OverlayServiceState {
 }
 
 /**
- * ChessLens v2.0 Ultra-Responsive Monitor Service:
+ * ChessLens v2.1 Ultra-Responsive Monitor Service:
  * - Event-driven `OnImageAvailableListener` + 80ms stationarity proof (`lastCapturedFrame`) eliminates
  *   the 1-second VirtualDisplay static-screen stall on Chess.com / Lichess / untimed / bot games!
  * - Zero-Bitmap direct ByteBuffer RGBA extraction (double-buffered, zero GC pauses).
- * - Hybrid 52-Gambit Book (<1ms instant ★ GAMBIT arrow) + Stockfish 19 NNUE auto-handover.
+ * - Hybrid 56-Gambit Book (<1ms instant ★ GAMBIT arrow) + Mikhail Tal Attacking Mode (`🔥 TAL`) + Stockfish 19 NNUE.
  * - Optional `🔒 Kunci Kotak` (`boxPinned`) for 0.0ms board-detection overhead.
  */
 class OverlayMonitorService : Service() {
@@ -124,6 +125,7 @@ class OverlayMonitorService : Service() {
     @Volatile private var targetElo = EloProfile.DEFAULT_ELO
     @Volatile private var playerSideMode = PlayerSideMode.AUTO
     @Volatile private var activeGambitId = GambitBook.NONE_ID
+    @Volatile private var playStyleMode = PlayStyleMode.NORMAL
     @Volatile private var manualSyncRequested = false
 
     private var lockedBounds: BoardBounds? = null
@@ -162,7 +164,8 @@ class OverlayMonitorService : Service() {
                 val newElo = intent.getIntExtra(EXTRA_TARGET_ELO, targetElo)
                 val newSide = PlayerSideMode.fromName(intent.getStringExtra(EXTRA_PLAYER_SIDE) ?: playerSideMode.name)
                 val newGambit = intent.getStringExtra(EXTRA_GAMBIT_ID) ?: activeGambitId
-                applySettingsLive(newAuto, newTime, newElo, newSide, newGambit)
+                val newStyle = PlayStyleMode.fromName(intent.getStringExtra(EXTRA_PLAY_STYLE) ?: playStyleMode.name)
+                applySettingsLive(newAuto, newTime, newElo, newSide, newGambit, newStyle)
                 return START_NOT_STICKY
             }
         }
@@ -172,6 +175,7 @@ class OverlayMonitorService : Service() {
         targetElo = EloProfile.clamp(intent?.getIntExtra(EXTRA_TARGET_ELO, OverlaySettings.getTargetElo(this)) ?: EloProfile.DEFAULT_ELO)
         playerSideMode = PlayerSideMode.fromName(intent?.getStringExtra(EXTRA_PLAYER_SIDE) ?: OverlaySettings.getPlayerSide(this).name)
         activeGambitId = intent?.getStringExtra(EXTRA_GAMBIT_ID) ?: OverlaySettings.getGambitId(this)
+        playStyleMode = PlayStyleMode.fromName(intent?.getStringExtra(EXTRA_PLAY_STYLE) ?: OverlaySettings.getPlayStyle(this).name)
         boxPinned = OverlaySettings.isBoxLocked(this)
 
         stockfish.setTargetElo(targetElo)
@@ -209,10 +213,12 @@ class OverlayMonitorService : Service() {
         newTime: Int,
         newElo: Int,
         newSide: PlayerSideMode,
-        newGambitId: String
+        newGambitId: String,
+        newPlayStyle: PlayStyleMode = playStyleMode
     ) {
         val eloChanged = newElo != targetElo
         val gambitChanged = newGambitId != activeGambitId
+        val styleChanged = newPlayStyle != playStyleMode
 
         // If user selected a specific White/Black gambit while side is mismatched, auto-align side!
         val gambitDef = GambitBook.findById(newGambitId)
@@ -228,12 +234,14 @@ class OverlayMonitorService : Service() {
         targetElo = EloProfile.clamp(newElo)
         playerSideMode = resolvedSide
         activeGambitId = newGambitId
+        playStyleMode = newPlayStyle
 
         OverlaySettings.setAutoMode(this, autoMode)
         OverlaySettings.setMoveTimeMs(this, moveTimeMs)
         OverlaySettings.setTargetElo(this, targetElo)
         OverlaySettings.setPlayerSide(this, playerSideMode)
         OverlaySettings.setGambitId(this, activeGambitId)
+        OverlaySettings.setPlayStyle(this, playStyleMode)
 
         stockfish.setTargetElo(targetElo)
 
@@ -244,13 +252,17 @@ class OverlayMonitorService : Service() {
             manualSyncRequested = true
             frameSignal.trySend(Unit)
             updateUiStatus("Sync ${playerSideMode.displayLabel}...")
-        } else if (eloChanged || gambitChanged) {
+        } else if (eloChanged || gambitChanged || styleChanged) {
             cachedFenForSuggestions = null
             val g = stateTracker.game
             if (g != null) {
                 evaluateTurnState(g)
             } else {
-                val label = gambitDef?.let { "★ ${it.name}" } ?: lastStatusLabel
+                val label = when {
+                    styleChanged && playStyleMode == PlayStyleMode.MIKHAIL_TAL -> "🔥 Mode Mikhail Tal"
+                    gambitDef != null -> "★ ${gambitDef.name}"
+                    else -> lastStatusLabel
+                }
                 updateUiStatus(label)
             }
         } else {
@@ -359,13 +371,16 @@ class OverlayMonitorService : Service() {
                 }
             },
             onSideSelected = { sideMode ->
-                applySettingsLive(autoMode, moveTimeMs, targetElo, sideMode, activeGambitId)
+                applySettingsLive(autoMode, moveTimeMs, targetElo, sideMode, activeGambitId, playStyleMode)
             },
             onEloChanged = { newElo ->
-                applySettingsLive(autoMode, moveTimeMs, newElo, playerSideMode, activeGambitId)
+                applySettingsLive(autoMode, moveTimeMs, newElo, playerSideMode, activeGambitId, playStyleMode)
             },
             onGambitChanged = { newGambitId ->
-                applySettingsLive(autoMode, moveTimeMs, targetElo, playerSideMode, newGambitId)
+                applySettingsLive(autoMode, moveTimeMs, targetElo, playerSideMode, newGambitId, playStyleMode)
+            },
+            onPlayStyleChanged = { newPlayStyle ->
+                applySettingsLive(autoMode, moveTimeMs, targetElo, playerSideMode, activeGambitId, newPlayStyle)
             },
             onOpenAppClick = {
                 val openIntent = Intent(this, MainActivity::class.java).apply {
@@ -609,9 +624,11 @@ class OverlayMonitorService : Service() {
 
         clearArrowsOnly()
         val fen = game.toFen()
+        val isTal = playStyleMode == PlayStyleMode.MIKHAIL_TAL
 
-        // 1. Instant <0.5ms Gambit Opening Book Lookup!
-        val gambitHit = GambitBook.lookupMove(activeGambitId, fen)
+        // 1. Instant <0.5ms Gambit Opening Book Lookup (explicit Gambit first, then automatic Tal repertoire!)
+        val explicitHit = GambitBook.lookupMove(activeGambitId, fen)
+        val gambitHit = explicitHit ?: if (isTal) GambitBook.lookupTalRepertoireMove(fen) else null
         if (gambitHit != null) {
             val instantBookMove = MoveSuggestion(
                 rank = 1,
@@ -619,52 +636,49 @@ class OverlayMonitorService : Service() {
                 from = gambitHit.from,
                 to = gambitHit.to,
                 winPercent = 54,
-                evalLabel = "GAMBIT",
+                evalLabel = if (explicitHit == null && isTal) "TAL BOOK" else "GAMBIT",
                 depth = 0,
                 isGambitBook = true,
-                gambitName = gambitHit.gambit.name
+                gambitName = gambitHit.gambit.name,
+                isTalMove = isTal
             )
             latestSuggestions = listOf(instantBookMove)
-            updateUiStatus("★ ${gambitHit.uciMove} • ${gambitHit.gambit.name}")
+            val icon = if (isTal) "🔥" else "★"
+            updateUiStatus("$icon ${gambitHit.uciMove} • ${gambitHit.gambit.name}")
             refreshOverlay()
         } else {
-            updateUiStatus("Analisis...")
+            updateUiStatus(if (isTal) "🔥 Analisis Tal..." else "Analisis...")
         }
 
-        triggerHybridAnalysis(fen, gambitHit)
+        triggerHybridAnalysis(fen, gambitHit, isTal)
     }
 
     /**
-     * Runs Stockfish 19 and merges any active Gambit Book move as #1 (`★ GAMBIT`) with
-     * Stockfish's top 2 alternatives as #2 and #3 (or full 3 Stockfish moves when out-of-book).
+     * Runs Stockfish 19 (with TalStyleEvaluator when Tal Mode is ON) and merges any active Gambit Book move
+     * as #1 with Stockfish's top 2 alternatives as #2 and #3.
      */
-    private fun triggerHybridAnalysis(fen: String, gambitHit: GambitBookHit?) {
+    private fun triggerHybridAnalysis(fen: String, gambitHit: GambitBookHit?, isTal: Boolean) {
         analyzeJob?.cancel()
         stockfish.interruptSearch()
         analyzeJob = serviceScope.launch {
-            val finalSfMoves = stockfish.analyze(fen, moveTimeMs) { progressMoves ->
+            val finalSfMoves = stockfish.analyze(fen, moveTimeMs, talMode = isTal) { progressMoves ->
                 val currentGame = stateTracker.game
                 if (!isMyTurn(currentGame)) {
                     switchToCleanScan()
                     return@analyze
                 }
-                val merged = mergeGambitWithStockfish(gambitHit, progressMoves)
+                val merged = mergeGambitWithStockfish(gambitHit, progressMoves, isTal)
                 latestSuggestions = merged
                 val top = merged.firstOrNull()
                 if (top != null) {
-                    val label = if (top.isGambitBook) {
-                        "★ ${top.uciMove} • ${top.winPercent}%"
-                    } else {
-                        "${top.uciMove} • ${top.winPercent}%"
-                    }
-                    updateUiStatus(label)
+                    updateUiStatus(formatTopMoveStatus(top))
                 }
                 refreshOverlay()
             }
 
             val currentGame = stateTracker.game
             if (isMyTurn(currentGame)) {
-                val mergedFinal = mergeGambitWithStockfish(gambitHit, finalSfMoves)
+                val mergedFinal = mergeGambitWithStockfish(gambitHit, finalSfMoves, isTal)
                 if (mergedFinal.isNotEmpty()) {
                     cachedFenForSuggestions = fen
                     cachedSuggestionsForFen = mergedFinal
@@ -676,7 +690,8 @@ class OverlayMonitorService : Service() {
 
     private fun mergeGambitWithStockfish(
         gambitHit: GambitBookHit?,
-        sfMoves: List<MoveSuggestion>
+        sfMoves: List<MoveSuggestion>,
+        isTal: Boolean
     ): List<MoveSuggestion> {
         if (gambitHit == null) return sfMoves
         val matchingSf = sfMoves.firstOrNull { it.uciMove == gambitHit.uciMove }
@@ -686,17 +701,25 @@ class OverlayMonitorService : Service() {
             from = gambitHit.from,
             to = gambitHit.to,
             winPercent = matchingSf?.winPercent ?: 54,
-            evalLabel = "GAMBIT",
+            evalLabel = if (activeGambitId == GambitBook.NONE_ID && isTal) "TAL BOOK" else "GAMBIT",
             depth = matchingSf?.depth ?: 12,
             scoreCp = matchingSf?.scoreCp ?: 30,
             isGambitBook = true,
-            gambitName = gambitHit.gambit.name
+            gambitName = gambitHit.gambit.name,
+            isTalMove = isTal
         )
         val alternatives = sfMoves
             .filter { it.uciMove != gambitHit.uciMove }
             .take(2)
-            .mapIndexed { idx, m -> m.copy(rank = idx + 2) }
+            .mapIndexed { idx, m -> m.copy(rank = idx + 2, isTalMove = false) }
         return listOf(bookMove) + alternatives
+    }
+
+    private fun formatTopMoveStatus(top: MoveSuggestion): String = when {
+        top.isGambitBook && top.isTalMove -> "🔥 ${top.uciMove} • ${top.winPercent}%"
+        top.isGambitBook -> "★ ${top.uciMove} • ${top.winPercent}%"
+        top.isTalMove -> "🔥 ${top.uciMove} • ${top.winPercent}%"
+        else -> "${top.uciMove} • ${top.winPercent}%"
     }
 
     private fun showFinalSuggestions(moves: List<MoveSuggestion>) {
@@ -706,12 +729,7 @@ class OverlayMonitorService : Service() {
         monitorPhase = MonitorPhase.SHOWING_ARROWS
         val top = moves.firstOrNull()
         if (top != null) {
-            val label = if (top.isGambitBook) {
-                "★ ${top.uciMove} • ${top.winPercent}%"
-            } else {
-                "${top.uciMove} • ${top.winPercent}%"
-            }
-            updateUiStatus(label)
+            updateUiStatus(formatTopMoveStatus(top))
         }
         refreshOverlay()
     }
@@ -844,6 +862,7 @@ class OverlayMonitorService : Service() {
             sideMode = playerSideMode,
             elo = targetElo,
             gambitId = activeGambitId,
+            playStyle = playStyleMode,
             engineName = stockfish.engineName,
             boardPreview = preview,
             suggestions = latestSuggestions
@@ -857,7 +876,8 @@ class OverlayMonitorService : Service() {
                 summary = label,
                 elo = targetElo,
                 playerSide = playerSideMode,
-                gambitId = activeGambitId
+                gambitId = activeGambitId,
+                playStyle = playStyleMode
             )
         )
     }
@@ -887,9 +907,10 @@ class OverlayMonitorService : Service() {
             Intent(this, OverlayMonitorService::class.java).apply { action = ACTION_STOP },
             PendingIntent.FLAG_IMMUTABLE
         )
+        val styleTag = if (playStyleMode == PlayStyleMode.MIKHAIL_TAL) " • 🔥 Tal" else ""
         val gambitLabel = GambitBook.findById(activeGambitId)?.let { " • ${it.name}" } ?: ""
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("ChessLens v2.0 (Elo $targetElo$gambitLabel)")
+            .setContentTitle("ChessLens v2.1 (Elo $targetElo$styleTag$gambitLabel)")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .setContentIntent(openIntent)
@@ -929,7 +950,8 @@ class OverlayMonitorService : Service() {
                 summary = "Tidak aktif",
                 elo = targetElo,
                 playerSide = playerSideMode,
-                gambitId = activeGambitId
+                gambitId = activeGambitId,
+                playStyle = playStyleMode
             )
         )
     }
@@ -948,5 +970,6 @@ class OverlayMonitorService : Service() {
         const val EXTRA_TARGET_ELO = "extra_target_elo"
         const val EXTRA_PLAYER_SIDE = "extra_player_side"
         const val EXTRA_GAMBIT_ID = "extra_gambit_id"
+        const val EXTRA_PLAY_STYLE = "extra_play_style"
     }
 }

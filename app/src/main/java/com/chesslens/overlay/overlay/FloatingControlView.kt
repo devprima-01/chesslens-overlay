@@ -17,18 +17,20 @@ import com.chesslens.overlay.engine.EloProfile
 import com.chesslens.overlay.engine.MoveSuggestion
 import com.chesslens.overlay.gambit.GambitBook
 import com.chesslens.overlay.service.OverlaySettings
+import com.chesslens.overlay.service.PlayStyleMode
 import com.chesslens.overlay.service.PlayerSideMode
 import kotlin.math.abs
 
 /**
- * Collapsible, draggable floating HUD v2.0:
- * - Collapsed pill: status dot + move/gambit readout + color chip + settings + sync + eye + close
+ * Collapsible, draggable floating HUD v2.1:
+ * - Collapsed pill: status dot + move/gambit readout + 🔥 TAL quick toggle + color chip + settings + sync + eye + close
  * - Expanded panel:
- *   1. Live 52-Gambit switcher (`◀` / `▶` + `OFF`) filtered to current side
- *   2. Player Color selector (`Auto` / `Putih` / `Hitam`)
- *   3. Elo 100..3300 `-100` / `+100` stepper + 8 quick presets
- *   4. Top 3 Recommended Moves text HUD (highlighting `★ GAMBIT` book moves)
- *   5. Live 8x8 Recognized Board Preview + `🔒 Kunci Kotak` toggle for 0ms board lock!
+ *   1. Playstyle Mode selector (`Objektif (Stockfish)` | `🔥 Mikhail Tal`)
+ *   2. Live 56-Gambit switcher (`◀` / `▶` + `OFF`, including Alien Gambit & Martian Gambit)
+ *   3. Player Color selector (`Auto` / `Putih` / `Hitam`)
+ *   4. Elo 100..3300 `-100` / `+100` stepper + 8 quick presets
+ *   5. Top 3 Recommended Moves text HUD (highlighting `★ GAMBIT` & `🔥 TAL` attacking moves)
+ *   6. Live 8x8 Recognized Board Preview + `🔒 Kunci Kotak` toggle for 0ms board lock!
  */
 @SuppressLint("ViewConstructor")
 class FloatingControlView(
@@ -41,6 +43,7 @@ class FloatingControlView(
     private val onSideSelected: (PlayerSideMode) -> Unit,
     private val onEloChanged: (Int) -> Unit,
     private val onGambitChanged: (String) -> Unit,
+    private val onPlayStyleChanged: (PlayStyleMode) -> Unit,
     private val onOpenAppClick: () -> Unit,
     private val onToggleVisibleClick: () -> Unit,
     private val onCloseClick: () -> Unit
@@ -50,6 +53,7 @@ class FloatingControlView(
     private var currentSide = PlayerSideMode.AUTO
     private var currentElo = EloProfile.DEFAULT_ELO
     private var currentGambitId = GambitBook.NONE_ID
+    private var currentPlayStyle = PlayStyleMode.NORMAL
     private var isBoxLocked = false
 
     private val pillRow: LinearLayout
@@ -58,6 +62,7 @@ class FloatingControlView(
     // Pill widgets
     private val statusDot: View
     private val statusText: TextView
+    private val talChipPill: TextView
     private val sideChipPill: TextView
     private val visBtn: TextView
 
@@ -71,6 +76,7 @@ class FloatingControlView(
     private val topMovesText: TextView
     private val boardPreviewText: TextView
     private val engineFooterText: TextView
+    private val playStyleButtons = mutableMapOf<PlayStyleMode, TextView>()
     private val sideButtons = mutableMapOf<PlayerSideMode, TextView>()
     private val presetButtons = mutableMapOf<Int, TextView>()
 
@@ -103,9 +109,14 @@ class FloatingControlView(
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             maxLines = 1
-            setPadding(0, 0, dp(6), 0)
+            setPadding(0, 0, dp(5), 0)
         }
         pillRow.addView(statusText)
+
+        talChipPill = makeChip("TAL", Color.rgb(160, 174, 192)) {
+            onPlayStyleChanged(currentPlayStyle.next())
+        }
+        pillRow.addView(talChipPill)
 
         sideChipPill = makeChip("AUTO", Color.rgb(41, 182, 246)) {
             onSideSelected(currentSide.next())
@@ -131,12 +142,12 @@ class FloatingControlView(
 
         addView(pillRow)
 
-        // ===== 2. Expanded Control Panel v2.0 =====
+        // ===== 2. Expanded Control Panel v2.1 =====
         expandedPanel = LinearLayout(context).apply {
             orientation = VERTICAL
             visibility = GONE
             setPadding(dp(12), dp(10), dp(12), dp(10))
-            layoutParams = LayoutParams(dp(296), LayoutParams.WRAP_CONTENT)
+            layoutParams = LayoutParams(dp(300), LayoutParams.WRAP_CONTENT)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(18).toFloat()
@@ -151,14 +162,14 @@ class FloatingControlView(
             setPadding(0, 0, 0, dp(6))
         }
         panelTitle = TextView(context).apply {
-            text = "♟ ChessLens v2.0"
+            text = "♟ ChessLens v2.1"
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
         }
         header.addView(panelTitle)
-        header.addView(makeChip("Daftar 52", Color.rgb(255, 183, 77)) {
+        header.addView(makeChip("Daftar 56", Color.rgb(255, 183, 77)) {
             setExpanded(false)
             onOpenAppClick()
         })
@@ -166,8 +177,26 @@ class FloatingControlView(
         header.addView(makeChip("✕", Color.rgb(255, 82, 82)) { onCloseClick() })
         expandedPanel.addView(header)
 
-        // --- Gambit Selector Bar (52 Variations!) ---
-        expandedPanel.addView(makeSectionLabel("MODE GAMBIT (52 VARIASI PUTIH & HITAM)"))
+        // --- Playstyle Mode Selector (Normal Stockfish vs 🔥 Mode Mikhail Tal) ---
+        expandedPanel.addView(makeSectionLabel("GAYA BERMAIN (MODE MIKHAIL TAL)"))
+        val styleRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(3)
+                bottomMargin = dp(7)
+            }
+        }
+        for (style in listOf(PlayStyleMode.NORMAL, PlayStyleMode.MIKHAIL_TAL)) {
+            val btn = makeSegmentButton(style.displayLabel) {
+                onPlayStyleChanged(style)
+            }
+            playStyleButtons[style] = btn
+            styleRow.addView(btn)
+        }
+        expandedPanel.addView(styleRow)
+
+        // --- Gambit Selector Bar (56 Variations including Alien Gambit!) ---
+        expandedPanel.addView(makeSectionLabel("MODE GAMBIT (56 VARIASI + ALIEN GAMBIT)"))
         val gambitRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -200,7 +229,7 @@ class FloatingControlView(
         expandedPanel.addView(gambitRow)
 
         gambitDescText = TextView(context).apply {
-            text = "Ketuk ◀ / ▶ atau tombol 'Daftar 52' untuk memilih gambit"
+            text = "Ketuk ◀ / ▶ atau tombol 'Daftar 56' untuk memilih gambit"
             setTextColor(Color.rgb(148, 163, 184))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
             maxLines = 1
@@ -381,6 +410,7 @@ class FloatingControlView(
         sideMode: PlayerSideMode,
         elo: Int,
         gambitId: String,
+        playStyle: PlayStyleMode = PlayStyleMode.NORMAL,
         engineName: String,
         boardPreview: String? = null,
         suggestions: List<MoveSuggestion> = emptyList()
@@ -389,16 +419,28 @@ class FloatingControlView(
             currentSide = sideMode
             currentElo = EloProfile.clamp(elo)
             currentGambitId = gambitId
+            currentPlayStyle = playStyle
             isBoxLocked = boxPositionPinned
 
+            val isTal = playStyle == PlayStyleMode.MIKHAIL_TAL
             statusText.text = label
             statusDot.background = makeDot(
                 when {
                     !visible -> Color.GRAY
+                    boardLocked && isTal -> Color.rgb(255, 112, 67)
                     boardLocked -> Color.rgb(0, 232, 126)
                     else -> Color.rgb(255, 193, 7)
                 }
             )
+
+            talChipPill.text = if (isTal) "🔥 TAL" else "TAL"
+            talChipPill.setTextColor(if (isTal) Color.rgb(15, 18, 25) else Color.rgb(160, 174, 192))
+            talChipPill.background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(11).toFloat()
+                setColor(if (isTal) Color.rgb(255, 126, 71) else Color.argb(44, 255, 255, 255))
+            }
+
             sideChipPill.text = when (sideMode) {
                 PlayerSideMode.WHITE -> "PUTIH"
                 PlayerSideMode.BLACK -> "HITAM"
@@ -419,13 +461,17 @@ class FloatingControlView(
                 gambitNameText.text = "★ ${activeGambit.name} [$sideTag]"
                 gambitNameText.setTextColor(Color.rgb(0, 232, 126))
                 gambitDescText.text = "${activeGambit.signature} • ${activeGambit.description}"
+            } else if (isTal) {
+                gambitNameText.text = "🔥 Repertoar Gambit Mikhail Tal (Auto)"
+                gambitNameText.setTextColor(Color.rgb(255, 138, 101))
+                gambitDescText.text = "Otomatis pilih Alien, Smith-Morra, Evans, Traxler, Benoni, dll!"
             } else {
                 gambitNameText.text = "Stockfish Murni (Tanpa Gambit)"
                 gambitNameText.setTextColor(Color.rgb(203, 213, 225))
-                gambitDescText.text = "Ketuk ◀ / ▶ atau 'Daftar 52' untuk aktifkan pembukaan gambit"
+                gambitDescText.text = "Ketuk ◀ / ▶ atau 'Daftar 56' untuk aktifkan pembukaan gambit"
             }
 
-            panelTitle.text = "♟ ChessLens v2.0 • $currentElo"
+            panelTitle.text = if (isTal) "🔥 Tal Mode • Elo $currentElo" else "♟ ChessLens v2.1 • $currentElo"
             eloValueText.text = "$currentElo • ${EloProfile.tierLabel(currentElo)}"
             modeToggleChip.text = if (autoMode) "AUTO" else "1-TAP"
             modeToggleChip.setTextColor(if (autoMode) Color.rgb(41, 182, 246) else Color.rgb(255, 183, 77))
@@ -437,8 +483,18 @@ class FloatingControlView(
                 label
             } else {
                 suggestions.sortedBy { it.rank }.joinToString("\n") { m ->
-                    val prefix = if (m.isGambitBook) "★ #1" else "  #${m.rank}"
-                    val tag = if (m.isGambitBook) "GAMBIT (${m.winPercent}%)" else "${m.winPercent}% (${m.evalLabel})"
+                    val prefix = when {
+                        m.isGambitBook && m.isTalMove -> "🔥 #1"
+                        m.isGambitBook -> "★ #1"
+                        m.isTalMove -> "🔥 #1"
+                        else -> "  #${m.rank}"
+                    }
+                    val tag = when {
+                        m.isGambitBook && m.isTalMove -> "TAL GAMBIT (${m.winPercent}%)"
+                        m.isGambitBook -> "GAMBIT (${m.winPercent}%)"
+                        m.isTalMove -> "TAL ATTACK ${m.winPercent}% (${m.evalLabel})"
+                        else -> "${m.winPercent}% (${m.evalLabel})"
+                    }
                     "$prefix ${m.uciMove}  •  $tag"
                 }
             }
@@ -446,13 +502,28 @@ class FloatingControlView(
             if (boardPreview != null) {
                 boardPreviewText.text = boardPreview
             }
-            engineFooterText.text = "$engineName • $label"
+            val styleFooter = if (isTal) "🔥 Tal Mode" else engineName
+            engineFooterText.text = "$styleFooter • $label"
 
             refreshHighlightStates()
         }
     }
 
     private fun refreshHighlightStates() {
+        for ((style, btn) in playStyleButtons) {
+            val active = style == currentPlayStyle
+            val activeBg = if (style == PlayStyleMode.MIKHAIL_TAL) {
+                Color.rgb(255, 126, 71)
+            } else {
+                Color.rgb(0, 232, 126)
+            }
+            btn.setTextColor(if (active) Color.rgb(11, 15, 23) else Color.rgb(203, 213, 225))
+            btn.background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(10).toFloat()
+                setColor(if (active) activeBg else Color.argb(40, 255, 255, 255))
+            }
+        }
         for ((mode, btn) in sideButtons) {
             val active = mode == currentSide
             btn.setTextColor(if (active) Color.rgb(11, 15, 23) else Color.rgb(203, 213, 225))

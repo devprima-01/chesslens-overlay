@@ -289,7 +289,7 @@ class ChessGame(
         return isSquareAttacked(kingSq.row, kingSq.col, color.opposite())
     }
 
-    private fun findKing(color: PieceColor): Square? {
+    fun findKing(color: PieceColor): Square? {
         for (i in 0 until 64) {
             val p = board[i]
             if (p != null && p.color == color && p.type == PieceType.KING) {
