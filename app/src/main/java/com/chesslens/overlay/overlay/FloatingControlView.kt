@@ -2,9 +2,14 @@ package com.chesslens.overlay.overlay
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -22,15 +27,108 @@ import com.chesslens.overlay.service.PlayerSideMode
 import kotlin.math.abs
 
 /**
- * Collapsible, draggable floating HUD v2.1:
- * - Collapsed pill: status dot + move/gambit readout + 🔥 TAL quick toggle + color chip + settings + sync + eye + close
- * - Expanded panel:
+ * Sleek translucent geometric Diamond + Thin Ring floating orb (38dp):
+ * - Ultra-clean, subtle semi-transparent aesthetic when collapsed
+ * - Tap 1x: Instant ON / OFF toggle for arrows & active analysis
+ * - Long-press (0.42s): Opens full settings panel
+ * - Drag: Freely repositionable anywhere along screen edges
+ */
+private class MinimalOrbView(context: Context) : View(context) {
+    private var isActiveOn = true
+    private var isTalMode = false
+    private var isBoardLocked = false
+
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.argb(190, 12, 16, 24)
+    }
+
+    private val outerRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 3.2f
+        strokeCap = Paint.Cap.ROUND
+    }
+
+    private val diamondStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2.8f
+        strokeJoin = Paint.Join.ROUND
+    }
+
+    private val coreDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+
+    private val diamondPath = Path()
+
+    fun updateVisuals(activeOn: Boolean, talMode: Boolean, boardLocked: Boolean) {
+        isActiveOn = activeOn
+        isTalMode = talMode
+        isBoardLocked = boardLocked
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val cx = width * 0.5f
+        val cy = height * 0.5f
+        val radius = (minOf(width, height) * 0.5f) - 4f
+        if (radius <= 4f) return
+
+        // Translucent dark-glass backing
+        bgPaint.color = if (isActiveOn) {
+            Color.argb(185, 11, 15, 23)
+        } else {
+            Color.argb(135, 15, 20, 30)
+        }
+        canvas.drawCircle(cx, cy, radius, bgPaint)
+
+        // Accent color: muted slate when OFF, emerald when ON, fiery coral when ON + Mikhail Tal
+        val accentColor = when {
+            !isActiveOn -> Color.rgb(148, 163, 184)
+            isTalMode -> Color.rgb(255, 118, 67)
+            isBoardLocked -> Color.rgb(0, 232, 126)
+            else -> Color.rgb(56, 189, 248)
+        }
+
+        // Thin minimalist outer ring
+        outerRingPaint.color = accentColor
+        outerRingPaint.alpha = if (isActiveOn) 225 else 110
+        canvas.drawCircle(cx, cy, radius - 1.5f, outerRingPaint)
+
+        // Sleek inner geometric diamond (❖)
+        val d = radius * 0.44f
+        diamondPath.reset()
+        diamondPath.moveTo(cx, cy - d)
+        diamondPath.lineTo(cx + d, cy)
+        diamondPath.lineTo(cx, cy + d)
+        diamondPath.lineTo(cx - d, cy)
+        diamondPath.close()
+
+        diamondStrokePaint.color = accentColor
+        diamondStrokePaint.alpha = if (isActiveOn) 245 else 145
+        canvas.drawPath(diamondPath, diamondStrokePaint)
+
+        // Tiny glowing center crystal dot only when ON
+        if (isActiveOn) {
+            coreDotPaint.color = accentColor
+            coreDotPaint.alpha = 240
+            canvas.drawCircle(cx, cy, radius * 0.14f, coreDotPaint)
+        }
+    }
+}
+
+/**
+ * Collapsible, draggable floating HUD v2.2:
+ * - Minimalist Samar Mode (Default): tiny 38dp translucent geometric Diamond Orb (tap = ON/OFF, long-press = ⚙ panel)
+ * - Full Pill Mode (Optional): compact status bar with quick chips
+ * - Expanded `⚙` Panel:
  *   1. Playstyle Mode selector (`Objektif (Stockfish)` | `🔥 Mikhail Tal`)
- *   2. Live 56-Gambit switcher (`◀` / `▶` + `OFF`, including Alien Gambit & Martian Gambit)
- *   3. Player Color selector (`Auto` / `Putih` / `Hitam`)
- *   4. Elo 100..3300 `-100` / `+100` stepper + 8 quick presets
- *   5. Top 3 Recommended Moves text HUD (highlighting `★ GAMBIT` & `🔥 TAL` attacking moves)
- *   6. Live 8x8 Recognized Board Preview + `🔒 Kunci Kotak` toggle for 0ms board lock!
+ *   2. Minimalist HUD & Opacity controls (`❖ Samar` / `▬ Bilah` + `20%` `35%` `60%` `100%`)
+ *   3. Live 56-Gambit switcher (`◀` / `▶` + `OFF`, including Alien Gambit & Martian Gambit)
+ *   4. Player Color selector (`Auto` / `Putih` / `Hitam`)
+ *   5. Elo 100..3300 `-100` / `+100` stepper + 8 quick presets
+ *   6. Top 3 Recommended Moves text HUD + Live 8x8 Board Preview + `🔒 Kunci Kotak`
  */
 @SuppressLint("ViewConstructor")
 class FloatingControlView(
@@ -44,18 +142,23 @@ class FloatingControlView(
     private val onEloChanged: (Int) -> Unit,
     private val onGambitChanged: (String) -> Unit,
     private val onPlayStyleChanged: (PlayStyleMode) -> Unit,
+    private val onMinimalHudChanged: (Boolean) -> Unit,
+    private val onHudOpacityChanged: (Int) -> Unit,
     private val onOpenAppClick: () -> Unit,
     private val onToggleVisibleClick: () -> Unit,
     private val onCloseClick: () -> Unit
 ) : LinearLayout(context) {
 
     private var expanded = false
+    private var minimalHudMode = true
+    private var hudOpacityPercent = 35
     private var currentSide = PlayerSideMode.AUTO
     private var currentElo = EloProfile.DEFAULT_ELO
     private var currentGambitId = GambitBook.NONE_ID
     private var currentPlayStyle = PlayStyleMode.NORMAL
     private var isBoxLocked = false
 
+    private val minimalOrb: MinimalOrbView
     private val pillRow: LinearLayout
     private val expandedPanel: LinearLayout
 
@@ -73,10 +176,12 @@ class FloatingControlView(
     private val eloValueText: TextView
     private val modeToggleChip: TextView
     private val lockBoxChip: TextView
+    private val hudStyleToggleChip: TextView
     private val topMovesText: TextView
     private val boardPreviewText: TextView
     private val engineFooterText: TextView
     private val playStyleButtons = mutableMapOf<PlayStyleMode, TextView>()
+    private val opacityButtons = mutableMapOf<Int, TextView>()
     private val sideButtons = mutableMapOf<PlayerSideMode, TextView>()
     private val presetButtons = mutableMapOf<Int, TextView>()
 
@@ -84,10 +189,20 @@ class FloatingControlView(
         orientation = VERTICAL
         elevation = dp(10).toFloat()
 
-        // ===== 1. Compact Collapsed Pill =====
+        // ===== 0. Minimalist Translucent ON/OFF Orb (Default in v2.2) =====
+        minimalOrb = MinimalOrbView(context).apply {
+            val sizePx = dp(40)
+            layoutParams = LayoutParams(sizePx, sizePx)
+            alpha = 0.35f
+            visibility = VISIBLE
+        }
+        addView(minimalOrb)
+
+        // ===== 1. Full Collapsed Pill (Optional mode) =====
         pillRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            visibility = GONE
             setPadding(dp(10), dp(6), dp(8), dp(6))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
@@ -142,7 +257,7 @@ class FloatingControlView(
 
         addView(pillRow)
 
-        // ===== 2. Expanded Control Panel v2.1 =====
+        // ===== 2. Expanded Control Panel v2.2 =====
         expandedPanel = LinearLayout(context).apply {
             orientation = VERTICAL
             visibility = GONE
@@ -354,6 +469,26 @@ class FloatingControlView(
         }
         expandedPanel.addView(boardPreviewText)
 
+        // --- Minimalist HUD & Opacity Row (Samar Mode!) ---
+        expandedPanel.addView(makeSectionLabel("TAMPILAN SAMAR (KETUK ORB = ON/OFF • TAHAN = ⚙)"))
+        val hudRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(3)
+                bottomMargin = dp(6)
+            }
+        }
+        hudStyleToggleChip = makeSegmentButton("❖ Samar") {
+            onMinimalHudChanged(!minimalHudMode)
+        }
+        hudRow.addView(hudStyleToggleChip)
+        for ((pct, label) in listOf(20 to "20%", 35 to "35%", 60 to "60%", 100 to "100%")) {
+            val btn = makePresetButton(label) { onHudOpacityChanged(pct) }
+            opacityButtons[pct] = btn
+            hudRow.addView(btn)
+        }
+        expandedPanel.addView(hudRow)
+
         // --- Bottom Quick Actions (including Kunci Kotak for 0ms board lock!) ---
         val actionRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
@@ -380,6 +515,7 @@ class FloatingControlView(
 
         addView(expandedPanel)
 
+        enableOrbInteraction(minimalOrb)
         enableDragging(pillRow)
         enableDragging(header)
         refreshHighlightStates()
@@ -393,7 +529,8 @@ class FloatingControlView(
 
     private fun setExpanded(open: Boolean) {
         expanded = open
-        pillRow.visibility = if (open) GONE else VISIBLE
+        minimalOrb.visibility = if (!open && minimalHudMode) VISIBLE else GONE
+        pillRow.visibility = if (!open && !minimalHudMode) VISIBLE else GONE
         expandedPanel.visibility = if (open) VISIBLE else GONE
         try {
             windowManager.updateViewLayout(this, layoutParams)
@@ -411,11 +548,16 @@ class FloatingControlView(
         elo: Int,
         gambitId: String,
         playStyle: PlayStyleMode = PlayStyleMode.NORMAL,
+        minimalHud: Boolean = true,
+        hudOpacity: Int = 35,
         engineName: String,
         boardPreview: String? = null,
         suggestions: List<MoveSuggestion> = emptyList()
     ) {
         post {
+            val hudModeChanged = minimalHudMode != minimalHud
+            minimalHudMode = minimalHud
+            hudOpacityPercent = hudOpacity.coerceIn(15, 100)
             currentSide = sideMode
             currentElo = EloProfile.clamp(elo)
             currentGambitId = gambitId
@@ -423,6 +565,20 @@ class FloatingControlView(
             isBoxLocked = boxPositionPinned
 
             val isTal = playStyle == PlayStyleMode.MIKHAIL_TAL
+
+            // Update sleek translucent Diamond Orb visuals & opacity
+            val baseAlpha = (hudOpacityPercent / 100f).coerceIn(0.15f, 1f)
+            minimalOrb.alpha = if (visible) baseAlpha else (baseAlpha * 0.65f).coerceAtLeast(0.14f)
+            minimalOrb.updateVisuals(activeOn = visible, talMode = isTal, boardLocked = boardLocked)
+            if (hudModeChanged && !expanded) {
+                minimalOrb.visibility = if (minimalHudMode) VISIBLE else GONE
+                pillRow.visibility = if (!minimalHudMode) VISIBLE else GONE
+                try {
+                    windowManager.updateViewLayout(this, layoutParams)
+                } catch (_: Exception) {
+                }
+            }
+
             statusText.text = label
             statusDot.background = makeDot(
                 when {
@@ -471,13 +627,16 @@ class FloatingControlView(
                 gambitDescText.text = "Ketuk ◀ / ▶ atau 'Daftar 56' untuk aktifkan pembukaan gambit"
             }
 
-            panelTitle.text = if (isTal) "🔥 Tal Mode • Elo $currentElo" else "♟ ChessLens v2.1 • $currentElo"
+            panelTitle.text = if (isTal) "🔥 Tal Mode • Elo $currentElo" else "♟ ChessLens v2.2 • $currentElo"
             eloValueText.text = "$currentElo • ${EloProfile.tierLabel(currentElo)}"
             modeToggleChip.text = if (autoMode) "AUTO" else "1-TAP"
             modeToggleChip.setTextColor(if (autoMode) Color.rgb(41, 182, 246) else Color.rgb(255, 183, 77))
 
             lockBoxChip.text = if (boxPositionPinned) "🔒 Kunci" else "🔓 Auto"
             lockBoxChip.setTextColor(if (boxPositionPinned) Color.rgb(0, 232, 126) else Color.rgb(226, 232, 240))
+
+            hudStyleToggleChip.text = if (minimalHudMode) "❖ Samar" else "▬ Bilah"
+            hudStyleToggleChip.setTextColor(if (minimalHudMode) Color.rgb(0, 232, 126) else Color.rgb(203, 213, 225))
 
             topMovesText.text = if (suggestions.isEmpty()) {
                 label
@@ -522,6 +681,15 @@ class FloatingControlView(
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(10).toFloat()
                 setColor(if (active) activeBg else Color.argb(40, 255, 255, 255))
+            }
+        }
+        for ((pct, btn) in opacityButtons) {
+            val active = abs(hudOpacityPercent - pct) <= 7
+            btn.setTextColor(if (active) Color.rgb(11, 15, 23) else Color.rgb(226, 232, 240))
+            btn.background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(8).toFloat()
+                setColor(if (active) Color.rgb(0, 232, 126) else Color.argb(38, 255, 255, 255))
             }
         }
         for ((mode, btn) in sideButtons) {
@@ -631,6 +799,77 @@ class FloatingControlView(
     private fun makeDot(color: Int): GradientDrawable = GradientDrawable().apply {
         shape = GradientDrawable.OVAL
         setColor(color)
+    }
+
+    /**
+     * Minimalist Orb gesture controller:
+     * - Short Tap: Instant ON / OFF toggle
+     * - Long Press (420ms): Open full ⚙ control panel
+     * - Drag: Reposition orb anywhere on screen
+     */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun enableOrbInteraction(orb: View) {
+        val longPressHandler = Handler(Looper.getMainLooper())
+        var initialX = 0
+        var initialY = 0
+        var initialTouchX = 0f
+        var initialTouchY = 0f
+        var dragging = false
+        var longPressTriggered = false
+
+        val longPressRunnable = Runnable {
+            if (!dragging) {
+                longPressTriggered = true
+                setExpanded(true)
+            }
+        }
+
+        orb.setOnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    initialX = layoutParams.x
+                    initialY = layoutParams.y
+                    initialTouchX = event.rawX
+                    initialTouchY = event.rawY
+                    dragging = false
+                    longPressTriggered = false
+                    longPressHandler.removeCallbacks(longPressRunnable)
+                    longPressHandler.postDelayed(longPressRunnable, 420L)
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (event.rawX - initialTouchX).toInt()
+                    val dy = (event.rawY - initialTouchY).toInt()
+                    if (abs(dx) > 8 || abs(dy) > 8) {
+                        dragging = true
+                        longPressHandler.removeCallbacks(longPressRunnable)
+                    }
+                    if (dragging) {
+                        layoutParams.x = initialX + dx
+                        layoutParams.y = initialY + dy
+                        try {
+                            windowManager.updateViewLayout(this, layoutParams)
+                        } catch (_: Exception) {
+                        }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    longPressHandler.removeCallbacks(longPressRunnable)
+                    if (dragging) {
+                        OverlaySettings.setPillPosition(context, layoutParams.x, layoutParams.y)
+                    } else if (!longPressTriggered) {
+                        onToggleVisibleClick()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    longPressHandler.removeCallbacks(longPressRunnable)
+                    false
+                }
+                else -> false
+            }
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")

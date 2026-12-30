@@ -15,7 +15,7 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="ChessLens Overlay v2.1"
+            android:text="ChessLens Overlay v2.2"
             android:textColor="@color/text_primary"
             android:textSize="25sp"
             android:textStyle="bold" />
@@ -24,7 +24,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="Mode Mikhail Tal 🔥 • 56 Variasi Gambit (+ Alien Gambit) • Elo 100–3300"
+            android:text="Tombol Samar ON/OFF ❖ • Mode Mikhail Tal 🔥 • 56 Gambit"
             android:textColor="@color/text_secondary"
             android:textSize="12.5sp" />
 
@@ -94,6 +94,87 @@
             android:textStyle="bold"
             app:backgroundTint="@color/accent_green"
             app:cornerRadius="14dp" />
+
+        <!-- MINIMALIST SUBTLE ON/OFF ORB CARD -->
+        <com.google.android.material.card.MaterialCardView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            app:cardBackgroundColor="@color/card_dark"
+            app:cardCornerRadius="16dp"
+            app:strokeColor="@color/accent_blue"
+            app:strokeWidth="1.2dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="❖ TAMPILAN MENGAMBANG SAMAR (ON/OFF)"
+                    android:textColor="@color/accent_blue"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/switchMinimalHud"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:checked="true"
+                    android:text="Tombol Bulat Samar ❖ (Hanya ON/OFF)"
+                    android:textColor="@color/text_primary"
+                    android:textStyle="bold" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="Tingkat Kecerahan / Samar"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="12sp" />
+
+                    <TextView
+                        android:id="@+id/tvOpacityBadge"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="35% • Samar"
+                        android:textColor="@color/accent_blue"
+                        android:textSize="12.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <com.google.android.material.slider.Slider
+                    android:id="@+id/sliderOpacity"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:stepSize="5.0"
+                    android:value="35.0"
+                    android:valueFrom="15.0"
+                    android:valueTo="100.0"
+                    app:thumbColor="@color/accent_blue"
+                    app:trackColorActive="@color/accent_blue"
+                    app:trackColorInactive="@color/card_stroke" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="• Ketuk 1× tombol bulat samar ❖ untuk langsung ON / OFF.\n• Tahan lama (Long-press) pada tombol untuk membuka menu pengaturan ⚙."
+                    android:textColor="@color/text_secondary"
+                    android:textSize="11.5sp" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
 
         <!-- MIKHAIL TAL PLAYSTYLE MODE CARD -->
         <com.google.android.material.card.MaterialCardView

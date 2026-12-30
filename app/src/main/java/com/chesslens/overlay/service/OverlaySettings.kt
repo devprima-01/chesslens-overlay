@@ -44,6 +44,8 @@ object OverlaySettings {
     private const val KEY_PLAYER_SIDE = "player_side"
     private const val KEY_GAMBIT_ID = "gambit_id"
     private const val KEY_PLAY_STYLE = "play_style"
+    private const val KEY_MINIMAL_HUD = "minimal_hud"
+    private const val KEY_HUD_OPACITY = "hud_opacity"
     private const val KEY_LOCK_BOX = "lock_box"
     private const val KEY_PILL_X = "pill_x"
     private const val KEY_PILL_Y = "pill_y"
@@ -106,6 +108,26 @@ object OverlaySettings {
     fun setPlayStyle(context: Context, style: PlayStyleMode) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString(KEY_PLAY_STYLE, style.name)
+            .apply()
+    }
+
+    fun isMinimalHud(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_MINIMAL_HUD, true)
+
+    fun setMinimalHud(context: Context, minimal: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_MINIMAL_HUD, minimal)
+            .apply()
+    }
+
+    fun getHudOpacity(context: Context): Int =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getInt(KEY_HUD_OPACITY, 35)
+            .coerceIn(15, 100)
+
+    fun setHudOpacity(context: Context, opacityPercent: Int) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putInt(KEY_HUD_OPACITY, opacityPercent.coerceIn(15, 100))
             .apply()
     }
 

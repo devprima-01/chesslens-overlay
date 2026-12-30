@@ -63,7 +63,9 @@ data class OverlayStatus(
     val elo: Int = EloProfile.DEFAULT_ELO,
     val playerSide: PlayerSideMode = PlayerSideMode.AUTO,
     val gambitId: String = GambitBook.NONE_ID,
-    val playStyle: PlayStyleMode = PlayStyleMode.NORMAL
+    val playStyle: PlayStyleMode = PlayStyleMode.NORMAL,
+    val minimalHud: Boolean = true,
+    val hudOpacity: Int = 35
 )
 
 object OverlayServiceState {
@@ -76,10 +78,9 @@ object OverlayServiceState {
 }
 
 /**
- * ChessLens v2.1 Ultra-Responsive Monitor Service:
- * - Event-driven `OnImageAvailableListener` + 80ms stationarity proof (`lastCapturedFrame`) eliminates
- *   the 1-second VirtualDisplay static-screen stall on Chess.com / Lichess / untimed / bot games!
- * - Zero-Bitmap direct ByteBuffer RGBA extraction (double-buffered, zero GC pauses).
+ * ChessLens v2.2 Ultra-Responsive Monitor Service:
+ * - Minimalist Translucent Diamond Orb (`❖`) with 1-tap ON/OFF & adjustable opacity (15%–100%).
+ * - Event-driven `OnImageAvailableListener` + 80ms stationarity proof (`lastCapturedFrame`).
  * - Hybrid 56-Gambit Book (<1ms instant ★ GAMBIT arrow) + Mikhail Tal Attacking Mode (`🔥 TAL`) + Stockfish 19 NNUE.
  * - Optional `🔒 Kunci Kotak` (`boxPinned`) for 0.0ms board-detection overhead.
  */
@@ -126,6 +127,8 @@ class OverlayMonitorService : Service() {
     @Volatile private var playerSideMode = PlayerSideMode.AUTO
     @Volatile private var activeGambitId = GambitBook.NONE_ID
     @Volatile private var playStyleMode = PlayStyleMode.NORMAL
+    @Volatile private var minimalHudMode = true
+    @Volatile private var hudOpacityPercent = 35
     @Volatile private var manualSyncRequested = false
 
     private var lockedBounds: BoardBounds? = null
@@ -165,7 +168,9 @@ class OverlayMonitorService : Service() {
                 val newSide = PlayerSideMode.fromName(intent.getStringExtra(EXTRA_PLAYER_SIDE) ?: playerSideMode.name)
                 val newGambit = intent.getStringExtra(EXTRA_GAMBIT_ID) ?: activeGambitId
                 val newStyle = PlayStyleMode.fromName(intent.getStringExtra(EXTRA_PLAY_STYLE) ?: playStyleMode.name)
-                applySettingsLive(newAuto, newTime, newElo, newSide, newGambit, newStyle)
+                val newMinimal = intent.getBooleanExtra(EXTRA_MINIMAL_HUD, minimalHudMode)
+                val newOpacity = intent.getIntExtra(EXTRA_HUD_OPACITY, hudOpacityPercent)
+                applySettingsLive(newAuto, newTime, newElo, newSide, newGambit, newStyle, newMinimal, newOpacity)
                 return START_NOT_STICKY
             }
         }
@@ -176,6 +181,8 @@ class OverlayMonitorService : Service() {
         playerSideMode = PlayerSideMode.fromName(intent?.getStringExtra(EXTRA_PLAYER_SIDE) ?: OverlaySettings.getPlayerSide(this).name)
         activeGambitId = intent?.getStringExtra(EXTRA_GAMBIT_ID) ?: OverlaySettings.getGambitId(this)
         playStyleMode = PlayStyleMode.fromName(intent?.getStringExtra(EXTRA_PLAY_STYLE) ?: OverlaySettings.getPlayStyle(this).name)
+        minimalHudMode = intent?.getBooleanExtra(EXTRA_MINIMAL_HUD, OverlaySettings.isMinimalHud(this)) ?: true
+        hudOpacityPercent = (intent?.getIntExtra(EXTRA_HUD_OPACITY, OverlaySettings.getHudOpacity(this)) ?: 35).coerceIn(15, 100)
         boxPinned = OverlaySettings.isBoxLocked(this)
 
         stockfish.setTargetElo(targetElo)
@@ -214,11 +221,14 @@ class OverlayMonitorService : Service() {
         newElo: Int,
         newSide: PlayerSideMode,
         newGambitId: String,
-        newPlayStyle: PlayStyleMode = playStyleMode
+        newPlayStyle: PlayStyleMode = playStyleMode,
+        newMinimalHud: Boolean = minimalHudMode,
+        newHudOpacity: Int = hudOpacityPercent
     ) {
         val eloChanged = newElo != targetElo
         val gambitChanged = newGambitId != activeGambitId
         val styleChanged = newPlayStyle != playStyleMode
+        val visualChanged = newMinimalHud != minimalHudMode || newHudOpacity.coerceIn(15, 100) != hudOpacityPercent
 
         // If user selected a specific White/Black gambit while side is mismatched, auto-align side!
         val gambitDef = GambitBook.findById(newGambitId)
@@ -235,6 +245,8 @@ class OverlayMonitorService : Service() {
         playerSideMode = resolvedSide
         activeGambitId = newGambitId
         playStyleMode = newPlayStyle
+        minimalHudMode = newMinimalHud
+        hudOpacityPercent = newHudOpacity.coerceIn(15, 100)
 
         OverlaySettings.setAutoMode(this, autoMode)
         OverlaySettings.setMoveTimeMs(this, moveTimeMs)
@@ -242,8 +254,13 @@ class OverlayMonitorService : Service() {
         OverlaySettings.setPlayerSide(this, playerSideMode)
         OverlaySettings.setGambitId(this, activeGambitId)
         OverlaySettings.setPlayStyle(this, playStyleMode)
+        OverlaySettings.setMinimalHud(this, minimalHudMode)
+        OverlaySettings.setHudOpacity(this, hudOpacityPercent)
 
         stockfish.setTargetElo(targetElo)
+        if (visualChanged) {
+            refreshOverlay()
+        }
 
         if (sideChanged) {
             applyForcedOrientation()
@@ -255,7 +272,7 @@ class OverlayMonitorService : Service() {
         } else if (eloChanged || gambitChanged || styleChanged) {
             cachedFenForSuggestions = null
             val g = stateTracker.game
-            if (g != null) {
+            if (g != null && arrowsVisible) {
                 evaluateTurnState(g)
             } else {
                 val label = when {
@@ -382,6 +399,12 @@ class OverlayMonitorService : Service() {
             onPlayStyleChanged = { newPlayStyle ->
                 applySettingsLive(autoMode, moveTimeMs, targetElo, playerSideMode, activeGambitId, newPlayStyle)
             },
+            onMinimalHudChanged = { newMinimal ->
+                applySettingsLive(autoMode, moveTimeMs, targetElo, playerSideMode, activeGambitId, playStyleMode, newMinimal, hudOpacityPercent)
+            },
+            onHudOpacityChanged = { newOpacity ->
+                applySettingsLive(autoMode, moveTimeMs, targetElo, playerSideMode, activeGambitId, playStyleMode, minimalHudMode, newOpacity)
+            },
             onOpenAppClick = {
                 val openIntent = Intent(this, MainActivity::class.java).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -390,8 +413,19 @@ class OverlayMonitorService : Service() {
             },
             onToggleVisibleClick = {
                 arrowsVisible = !arrowsVisible
-                refreshOverlay()
-                updateUiStatus(lastStatusLabel)
+                if (!arrowsVisible) {
+                    analyzeJob?.cancel()
+                    stockfish.interruptSearch()
+                    switchToCleanScan()
+                    refreshOverlay()
+                    updateUiStatus("OFF (Jeda)")
+                } else {
+                    cachedFenForSuggestions = null
+                    manualSyncRequested = true
+                    frameSignal.trySend(Unit)
+                    refreshOverlay()
+                    updateUiStatus("ON • Analisis...")
+                }
             },
             onCloseClick = { stopSelf() }
         )
@@ -456,6 +490,8 @@ class OverlayMonitorService : Service() {
                 // Small coalescing pause (20ms) during active animations so we grab the latest settled frame
                 delay(20L)
 
+                // When user tapped the Minimalist Orb to OFF, pause scanning & arrows cleanly!
+                if (!arrowsVisible) continue
                 if (!autoMode && !manualSyncRequested) continue
 
                 val isManual = manualSyncRequested
@@ -839,6 +875,14 @@ class OverlayMonitorService : Service() {
                 confidence = b.confidence
             )
         }
+        val arrowAlpha = if (minimalHudMode) {
+            (hudOpacityPercent / 100f).coerceIn(0.28f, 1.0f)
+        } else {
+            1.0f
+        }
+        mainHandler.post {
+            arrowOverlayView?.alpha = arrowAlpha
+        }
         arrowOverlayView?.updateOverlay(
             bounds = scaledBounds,
             flipped = stateTracker.isFlipped,
@@ -863,6 +907,8 @@ class OverlayMonitorService : Service() {
             elo = targetElo,
             gambitId = activeGambitId,
             playStyle = playStyleMode,
+            minimalHud = minimalHudMode,
+            hudOpacity = hudOpacityPercent,
             engineName = stockfish.engineName,
             boardPreview = preview,
             suggestions = latestSuggestions
@@ -877,7 +923,9 @@ class OverlayMonitorService : Service() {
                 elo = targetElo,
                 playerSide = playerSideMode,
                 gambitId = activeGambitId,
-                playStyle = playStyleMode
+                playStyle = playStyleMode,
+                minimalHud = minimalHudMode,
+                hudOpacity = hudOpacityPercent
             )
         )
     }
@@ -910,7 +958,7 @@ class OverlayMonitorService : Service() {
         val styleTag = if (playStyleMode == PlayStyleMode.MIKHAIL_TAL) " • 🔥 Tal" else ""
         val gambitLabel = GambitBook.findById(activeGambitId)?.let { " • ${it.name}" } ?: ""
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("ChessLens v2.1 (Elo $targetElo$styleTag$gambitLabel)")
+            .setContentTitle("ChessLens v2.2 (Elo $targetElo$styleTag$gambitLabel)")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .setContentIntent(openIntent)
@@ -951,7 +999,9 @@ class OverlayMonitorService : Service() {
                 elo = targetElo,
                 playerSide = playerSideMode,
                 gambitId = activeGambitId,
-                playStyle = playStyleMode
+                playStyle = playStyleMode,
+                minimalHud = minimalHudMode,
+                hudOpacity = hudOpacityPercent
             )
         )
     }
@@ -971,5 +1021,7 @@ class OverlayMonitorService : Service() {
         const val EXTRA_PLAYER_SIDE = "extra_player_side"
         const val EXTRA_GAMBIT_ID = "extra_gambit_id"
         const val EXTRA_PLAY_STYLE = "extra_play_style"
+        const val EXTRA_MINIMAL_HUD = "extra_minimal_hud"
+        const val EXTRA_HUD_OPACITY = "extra_hud_opacity"
     }
 }

@@ -524,6 +524,12 @@ class MainActivity : AppCompatActivity() {
     private fun loadPreferencesIntoUi() {
         suppressingUiSync = true
         binding.switchAutoMode.isChecked = OverlaySettings.isAutoMode(this)
+        binding.switchMinimalHud.isChecked = OverlaySettings.isMinimalHud(this)
+
+        val savedOpacity = OverlaySettings.getHudOpacity(this)
+        val snappedOpacity = ((savedOpacity / 5) * 5).coerceIn(15, 100).toFloat()
+        binding.sliderOpacity.value = snappedOpacity
+        updateOpacityLabel(savedOpacity)
 
         val savedElo = OverlaySettings.getTargetElo(this)
         val snappedElo = ((savedElo / 50) * 50).coerceIn(100, 3300).toFloat()
@@ -563,6 +569,8 @@ class MainActivity : AppCompatActivity() {
         OverlaySettings.setPlayerSide(this, selectedPlayerSide())
         OverlaySettings.setGambitId(this, selectedGambitId)
         OverlaySettings.setPlayStyle(this, selectedPlayStyle())
+        OverlaySettings.setMinimalHud(this, binding.switchMinimalHud.isChecked)
+        OverlaySettings.setHudOpacity(this, selectedOpacity())
     }
 
     private fun pushLiveSettingsIfRunning() {
@@ -575,6 +583,8 @@ class MainActivity : AppCompatActivity() {
             putExtra(OverlayMonitorService.EXTRA_PLAYER_SIDE, selectedPlayerSide().name)
             putExtra(OverlayMonitorService.EXTRA_GAMBIT_ID, selectedGambitId)
             putExtra(OverlayMonitorService.EXTRA_PLAY_STYLE, selectedPlayStyle().name)
+            putExtra(OverlayMonitorService.EXTRA_MINIMAL_HUD, binding.switchMinimalHud.isChecked)
+            putExtra(OverlayMonitorService.EXTRA_HUD_OPACITY, selectedOpacity())
         }
         startService(intent)
     }
@@ -583,6 +593,19 @@ class MainActivity : AppCompatActivity() {
         val clamped = EloProfile.clamp(elo)
         binding.tvEloBadge.text = "$clamped • ${EloProfile.tierLabel(clamped)}"
     }
+
+    private fun updateOpacityLabel(pct: Int) {
+        val clamped = pct.coerceIn(15, 100)
+        val desc = when {
+            clamped <= 25 -> "Sangat Samar"
+            clamped <= 45 -> "Samar"
+            clamped <= 75 -> "Sedang"
+            else -> "Jelas"
+        }
+        binding.tvOpacityBadge.text = "$clamped% • $desc"
+    }
+
+    private fun selectedOpacity(): Int = binding.sliderOpacity.value.toInt().coerceIn(15, 100)
 
     override fun onResume() {
         super.onResume()
